@@ -4,6 +4,8 @@ import 'agy_runtime.dart';
 /// No processes here (the web): agy never runs.
 AgyRuntime localAgyRuntime() => const _NoAgy();
 
+String? localAgyBrainDir() => null;
+
 class _NoAgy implements AgyRuntime {
   const _NoAgy();
 
@@ -29,6 +31,9 @@ class _NoAgy implements AgyRuntime {
 
   @override
   Future<List<AgyModel>> models() => Future.error(_unavailable);
+
+  @override
+  String? get signedInAccount => null;
 
   @override
   Future<void> signIn({Future<void>? cancel}) => Future.error(_unavailable);

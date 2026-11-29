@@ -938,12 +938,13 @@ class IdeGitService {
     );
   }
 
-  /// `git fetch <remote> --tags` for one remote, or `git fetch --all
-  /// --tags` for every remote (`git.fetch`/`git.fetchAll`). [prune] drops
+  /// `git fetch <remote> [--tags]` for one remote, or `git fetch --all
+  /// [--tags]` for every remote (`git.fetch`/`git.fetchAll`). [prune] drops
   /// remote-tracking refs gone from the remote; [pruneTags] drops tags the
   /// remote no longer has (Fetch's Prune and Delete variants).
   Future<void> fetch({
     String? remote,
+    bool tags = true,
     bool prune = false,
     bool pruneTags = false,
   }) async {
@@ -953,7 +954,7 @@ class IdeGitService {
         'fetch',
         ?remote,
         if (remote == null) '--all',
-        '--tags',
+        if (tags) '--tags',
         if (prune) '--prune',
         if (pruneTags) '--prune-tags',
       ]),

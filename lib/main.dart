@@ -25,6 +25,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -42,6 +43,8 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/explorer_compact_folders.dart';
+import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
 import 'ide/language_mode.dart';
@@ -49,6 +52,7 @@ import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
 import 'ide/terminal/pty.dart';
+import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
 import 'ide/terminal/terminal_instance.dart';
 import 'ide/terminal/terminal_zoom.dart';
@@ -100,6 +104,7 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
@@ -178,7 +183,7 @@ Future<void> main(List<String> arguments) async {
     final crashFolders = platformCrashReportFolders();
     EventLog.current = EventLog(
       DataDirectory.current.logsDir,
-      crashSince: (since) => crashReportSince(crashFolders, since),
+      crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
   }
@@ -235,7 +240,9 @@ Future<void> main(List<String> arguments) async {
     unawaited(ResumeAfterReset.current.load());
   }
   final workspace = Workspace(
-    preferences: PreferenceStore.file(),
+    preferences: kIsWeb
+        ? PreferenceStore.file()
+        : PreferenceStore.file(null, true),
     // Beside state.json: written as the user types.
     drafts: kIsWeb
         ? null
@@ -335,6 +342,7 @@ Future<void> main(List<String> arguments) async {
           ),
     hasTray: () =>
         AttentionSettings.parse(files?.settings.values ?? const {}).tray,
+    ensureTray: () => ChannelAttentionHost.instance.ensureTray(),
   );
   await windows.start();
   // The `code` command of the remote hosts' terminals (see ServerCli).
@@ -577,6 +585,11 @@ void followSettingsFiles(SettingsFiles files) {
   // agent starts.
   ClaudePathSetting.current = () =>
       ClaudePathSetting.parse(files.settings[ClaudePathSetting.settingKey]);
+  // Settings → SSH Servers: whether local user-level skills are projected to
+  // remote kernels on SSH/WSL hosts.
+  RemoteSkillsSetting.current = () => RemoteSkillsSetting.enabled(
+    files.settings[RemoteSkillsSetting.settingKey],
+  );
   // Settings → General → Claude Code: the core sessions run on (BaoCode's
   // own, or the CLI), read as each agent starts. Unset, the CLI where it
   // is installed (looked for on the app's PATH, then the shell's), else
@@ -664,6 +677,11 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
   );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
+  );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -701,6 +719,18 @@ void followSettingsFiles(SettingsFiles files) {
   EditorMinimap.follow(files.settings);
   // Where the terminals' zoom keeps its size.
   TerminalZoom.follow(files.settings);
+  // Whether the explorer compresses single-child folders into one row.
+  ExplorerCompactFolders.follow(files.settings);
+  // Whether selecting text in a terminal copies it to the clipboard.
+  TerminalCopyOnSelection.follow(files.settings);
+  // settings.json's git.autofetchInterval: seconds between background
+  // fetches of the current branch's remote (180 s by default, 0 for off).
+  GitAutoFetchSetting.follow(files.settings);
+  // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
+  // Message, read each time a commit message is generated.
+  CommitMessagePromptSetting.current = () => CommitMessagePromptSetting.parse(
+    files.settings[CommitMessagePromptSetting.settingKey],
+  );
 }
 
 /// The app's updates (lib/update/): looked for as settings.json's
@@ -969,6 +999,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');
+      // The line that says how the run ended, on the disk before it goes:
+      // the next run reads it to tell a quit from a kill.
+      EventLog.current?.flush();
       return AppExitResponse.exit;
     },
   );
@@ -1120,39 +1153,42 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       theme: buildAppTheme(),
       themeAnimationDuration: Duration.zero,
       scrollBehavior: const BaoScrollBehavior(),
-      builder: (context, child) => ValueListenableBuilder<int>(
-        valueListenable: CodeFont.uiScale,
-        builder: (context, percent, scaled) {
-          // The whole window is zoomed, not its text alone: its fixed heights,
-          // icons and gaps grow with the text they hold.
-          final zoom = percent / 100;
-          final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
-          // The traffic lights in the middle of the title bar, as it grows.
-          WindowControls.setTitleBarDrop(
-            (AppMetrics.titleBarHeight * zoom -
-                    AppMetrics.nativeTitleBarHeight) /
-                2,
-            viewId: window.viewId,
-          );
-          // Windows blurs glyphs drawn at a fractional pixel size.
-          TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
-              ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
-              : scaler;
-          final system = media.textScaler;
-          return SystemTextScale(
-            // A terminal at a size of its own: the zoom taken back off.
-            scaler: snapped(
-              zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
-            ),
-            child: MediaQuery(
-              data: media.copyWith(textScaler: snapped(system)),
-              child: UiZoom(scale: zoom, child: scaled),
-            ),
-          );
-        },
-        child: _themeTransition.wrap(
-          child ?? const SizedBox.shrink(),
-          canvas: AppColors.windowCanvas,
+      builder: (context, child) => _roundCorners(
+        window.viewId,
+        ValueListenableBuilder<int>(
+          valueListenable: CodeFont.uiScale,
+          builder: (context, percent, scaled) {
+            // The whole window is zoomed, not its text alone: its fixed heights,
+            // icons and gaps grow with the text they hold.
+            final zoom = percent / 100;
+            final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
+            // The traffic lights in the middle of the title bar, as it grows.
+            WindowControls.setTitleBarDrop(
+              (AppMetrics.titleBarHeight * zoom -
+                      AppMetrics.nativeTitleBarHeight) /
+                  2,
+              viewId: window.viewId,
+            );
+            // Windows blurs glyphs drawn at a fractional pixel size.
+            TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
+                ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
+                : scaler;
+            final system = media.textScaler;
+            return SystemTextScale(
+              // A terminal at a size of its own: the zoom taken back off.
+              scaler: snapped(
+                zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
+              ),
+              child: MediaQuery(
+                data: media.copyWith(textScaler: snapped(system)),
+                child: UiZoom(scale: zoom, child: scaled),
+              ),
+            );
+          },
+          child: _themeTransition.wrap(
+            child ?? const SizedBox.shrink(),
+            canvas: AppColors.windowCanvas,
+          ),
         ),
       ),
       locale: _locale.locale,
@@ -1207,4 +1243,20 @@ class _BaoCodeAppState extends State<BaoCodeApp>
           (AppPlatform.isWindowsHost || AppPlatform.isMacOSApp))
       ? ExcludeSemantics(child: app)
       : app;
+
+  /// [viewId]'s window's app kept inside its corners where they are round,
+  /// as GTK draws them on Linux (see WindowControls.roundCornersOf). The
+  /// clip stays when they turn square, only not clipping, so the app under
+  /// it is kept.
+  static Widget _roundCorners(int viewId, Widget app) => !AppPlatform.isLinux
+      ? app
+      : ValueListenableBuilder<double>(
+          valueListenable: WindowControls.roundCornersOf(viewId),
+          builder: (context, radius, app) => ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            clipBehavior: radius > 0 ? Clip.antiAlias : Clip.none,
+            child: app,
+          ),
+          child: app,
+        );
 }

@@ -520,11 +520,35 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
         ai: widget.commitMessage,
       );
 
-  Future<void> _run(Future<void> Function() operation) async {
+  void _report(Object error, {IdeGitRepository? git}) {
+    if (!mounted) return;
+    final target = git ?? _git;
+    if (target != null &&
+        target.state?.head.upstream != null &&
+        isGitPushRejected(error)) {
+      widget.notifications.notify(
+        IdeSeverity.error,
+        '$error',
+        primary: [
+          IdeNotificationAction(
+            context.l10n.scmSyncChanges,
+            () => unawaited(_run(target.sync, git: target)),
+          ),
+        ],
+      );
+      return;
+    }
+    widget.notifications.notify(IdeSeverity.error, '$error');
+  }
+
+  Future<void> _run(
+    Future<void> Function() operation, {
+    IdeGitRepository? git,
+  }) async {
     try {
       await operation();
     } catch (error) {
-      if (mounted) widget.notifications.notify(IdeSeverity.error, '$error');
+      _report(error, git: git);
     }
   }
 
@@ -1104,6 +1128,7 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
     // In the history, whether the commit is made or not (a hook says no).
     if (message.isNotEmpty) _session.rememberMessage(message);
     final options = _session.commitOptions;
+    IdeGitRepository? pushingGit;
     try {
       if (work.isEmpty) {
         // Amend alone: the last commit's message.
@@ -1128,11 +1153,12 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
           for (final (git, _) in work) git,
           if (work.isEmpty) ?_git,
         }) {
+          pushingGit = git;
           await ideGitPushOrPublish(git);
         }
       }
     } catch (error) {
-      if (mounted) widget.notifications.notify(IdeSeverity.error, '$error');
+      _report(error, git: pushingGit);
     } finally {
       if (mounted) setState(() => _committing = false);
     }
@@ -2414,7 +2440,8 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
             ),
             IdeMenuAction(
               l10n.scmPush,
-              onSelected: () => unawaited(_run(() => ideGitPushOrPublish(git))),
+              onSelected: () =>
+                  unawaited(_run(() => ideGitPushOrPublish(git), git: git)),
             ),
           ],
         ],

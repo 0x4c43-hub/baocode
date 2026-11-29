@@ -249,4 +249,10 @@ class _ActionsHost implements IdeGitBranchHost {
     scm.host.showView(IdeSideView.sourceControl);
     git.graphBranch = graphBranch;
   }
+
+  @override
+  void toggleInLog(IdeGitRepository git, String ref) {
+    scm.host.showView(IdeSideView.sourceControl);
+    git.toggleGraphBranch(ref);
+  }
 }

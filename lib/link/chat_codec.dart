@@ -251,6 +251,7 @@ abstract final class ChatCodec {
       'worked': ?item.worked?.inMilliseconds,
       if (item.stopped) 'stopped': true,
       'at': ?item.sentAt?.millisecondsSinceEpoch,
+      'finishedAt': ?item.finishedAt?.millisecondsSinceEpoch,
       'agent': ?item.fromAgent,
       'agentSession': ?switch (item.fromSession) {
         final id? => session(id),
@@ -266,15 +267,25 @@ abstract final class ChatCodec {
     },
     // Without the suggestions in it: a phone's app before them would show
     // their tags.
-    AssistantTextItem(:final text, :final suggestions) => {
-      't': 'text',
-      'text': text,
-      if (suggestions.isNotEmpty) 'suggest': suggestions,
-    },
+    AssistantTextItem(
+      :final text,
+      :final suggestions,
+      :final at,
+      :final finalReply,
+    ) =>
+      {
+        't': 'text',
+        'text': text,
+        'at': ?at?.millisecondsSinceEpoch,
+        if (suggestions.isNotEmpty) 'suggest': suggestions,
+        if (finalReply) 'final': true,
+      },
     ThinkingItem() => {
       't': 'thinking',
       'text': item.text,
-      'tokens': item.tokens,
+      // While streaming, tokens ticks alongside text and would defeat
+      // LinkSessionSlimmer's single-string append patch on every chunk.
+      'tokens': item.streaming ? 0 : item.tokens,
       'seconds': ?item.seconds,
       'startedAt': ?item.startedAt?.millisecondsSinceEpoch,
     },
@@ -306,6 +317,16 @@ abstract final class ChatCodec {
           'action': ?(item.input['action'] as String?),
           if (item.input['url'] != null) 'url': true,
         },
+      // Todo items written by TodoWrite, for the phone's badges and list.
+      if (item.kind == ToolKind.todo && item.input['todos'] is List)
+        'todos': [
+          for (final todo in item.input['todos'] as List)
+            if (todo is Map)
+              {
+                'content': '${todo['content'] ?? ''}',
+                'status': '${todo['status'] ?? 'pending'}',
+              },
+        ],
       // The pictures it returned (an image model's, a file read), but for
       // a failed call's.
       if (item.images.isNotEmpty && item.status != ToolStatus.failed)
@@ -357,6 +378,13 @@ abstract final class ChatCodec {
           'window': ?compaction.window,
         },
     },
+    KernelSwitchItem() => {
+      't': 'kernel_switch',
+      'from': item.fromKernel,
+      'to': item.toKernel,
+      'fromName': ?item.fromName,
+      'toName': ?item.toName,
+    },
     PlanItem() => {
       't': 'plan',
       'path': item.path,
@@ -396,6 +424,7 @@ abstract final class ChatCodec {
       'startedAt': ?item.startedAt?.millisecondsSinceEpoch,
       'tokens': ?item.output?.tokens,
       'speed': ?item.output?.tokensPerSecond,
+      'estimatedSpeed': ?item.output?.estimatedTokensPerSecond,
     },
   };
 
@@ -424,6 +453,7 @@ abstract final class ChatCodec {
         worked: duration('worked'),
         stopped: json['stopped'] == true,
         sentAt: time('at'),
+        finishedAt: time('finishedAt'),
         fromAgent: json['agent'] as String?,
         fromSession: json['agentSession'] as String?,
         usage: switch (json['usage']) {
@@ -441,6 +471,8 @@ abstract final class ChatCodec {
           for (final said in json['suggest'] as List? ?? const [])
             if (said is String) said,
         ]),
+        at: time('at'),
+        finalReply: json['final'] == true,
       ),
       'thinking' => ThinkingItem(
         text: text('text'),
@@ -460,6 +492,16 @@ abstract final class ChatCodec {
         tool: optional('tool'),
         images: _decodeImages(json['images']),
         input: switch ((json['making'], json['browse'])) {
+          _ when json['todos'] is List => {
+            'todos': [
+              for (final todo in json['todos'] as List)
+                if (todo is Map)
+                  {
+                    'content': '${todo['content'] ?? ''}',
+                    'status': '${todo['status'] ?? 'pending'}',
+                  },
+            ],
+          },
           _ when json['sticker'] is String => {'sticker': json['sticker']},
           _ when json['url'] is String => {'url': json['url']},
           _ when json['sent'] is String => {
@@ -514,6 +556,12 @@ abstract final class ChatCodec {
           _ => null,
         },
       ),
+      'kernel_switch' => KernelSwitchItem(
+        fromKernel: text('from'),
+        toKernel: text('to'),
+        fromName: optional('fromName'),
+        toName: optional('toName'),
+      ),
       'plan' => PlanItem(
         path: text('path'),
         round: number('round') ?? 1,
@@ -552,6 +600,8 @@ abstract final class ChatCodec {
           final num tokens => TurnOutput(
             tokens: tokens.toInt(),
             tokensPerSecond: (json['speed'] as num?)?.toDouble(),
+            estimatedTokensPerSecond: (json['estimatedSpeed'] as num?)
+                ?.toDouble(),
           ),
           _ => null,
         },
