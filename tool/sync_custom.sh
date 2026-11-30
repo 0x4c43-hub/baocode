@@ -210,12 +210,14 @@ if [ "$MERGE_UPSTREAM" = 1 ]; then
     merge_flags+=(--allow-unrelated-histories)
   fi
   if ! git merge "${merge_flags[@]}" "$upstream"; then
-    git merge --abort || true
     echo "" >&2
     echo "Upstream conflicts with the local changes; nothing was built." >&2
-    echo "Resolve the conflict by hand, then run this script again." >&2
+    echo "Conflicts left in the working tree:" >&2
+    git diff --name-only --diff-filter=U >&2 || true
+    echo "Resolve them, commit, then run this script with --force." >&2
     restore_stash
     STASHED=0
+    trap - EXIT
     exit 3
   fi
 

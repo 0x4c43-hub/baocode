@@ -23,6 +23,7 @@ import 'package:path/path.dart' as p;
 
 import 'git_model.dart';
 import 'git_credentials.dart';
+import 'git_fetch_prune.dart' show ideGitFetchPruneFlags;
 import 'git_service_stub.dart'
     if (dart.library.io) 'git_service_io.dart'
     as platform;
@@ -955,8 +956,7 @@ class IdeGitService {
         ?remote,
         if (remote == null) '--all',
         if (tags) '--tags',
-        if (prune) '--prune',
-        if (pruneTags) '--prune-tags',
+        ...ideGitFetchPruneFlags(prune: prune, pruneTags: pruneTags),
       ]),
       remote == null ? 'Cannot fetch from all remotes.' : 'Cannot fetch.',
     );
