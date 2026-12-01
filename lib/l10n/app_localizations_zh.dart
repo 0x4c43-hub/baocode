@@ -6955,6 +6955,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agySigningIn => '等待浏览器完成登录…';
 
   @override
+  String get agyCheckingAccount => '正在检查账号状态…';
+
+  @override
   String agySignedIn(int count) {
     return '已登录：$count 个模型';
   }
@@ -6966,6 +6969,22 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get agyNotSignedIn => '未登录';
+
+  @override
+  String get agyQuotaTitle => '套餐用量';
+
+  @override
+  String get agyQuotaHowWeCheck => '我们怎么查询的用量？';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode 通过运行官方未修改的 Antigravity CLI 命令查询配额。该命令只执行 CLI 内置的本地 /usage 指令，不触发模型推理、不消耗 token；不会读取系统钥匙串或提取 OAuth 令牌，也不调用未公开的内部接口。查询结果会缓存在本地，仅在你点击刷新或打开上下文窗口面板时按需更新，不做后台轮询。';
+
+  @override
+  String get agyQuotaNotChecked => '尚未查询额度，点击刷新获取当前用量。';
+
+  @override
+  String get agyQuotaChecking => '正在获取额度…';
 
   @override
   String agyRemoteInstallTitle(String host) {
@@ -9535,6 +9554,22 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get generalSettingsComposerSendShortcut => '发送消息';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      '选择在聊天输入框中用于发送消息的按键。';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => '提示词增强按钮';
 
   @override
@@ -10700,7 +10735,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sshSettingsConfigHosts => '~/.ssh/config 里的主机';
 
   @override
-  String get sshSettingsConfigHostsDescription => '在这个文件里修改；内核按“自动”。';
+  String get sshSettingsConfigHostsDescription => '连接配置在文件中修改，内核可在此单独指定。';
 
   @override
   String get sshSettingsOpenConfig => '打开文件';
@@ -14336,4 +14371,65 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get termCopyOnSelection => '选中时自动复制';
+
+  @override
+  String get wbSelectEncoding => '选择编码';
+
+  @override
+  String get cmdChangeEncoding => '更改文件编码';
+
+  @override
+  String get encodingSelectAction => '选择操作';
+
+  @override
+  String get encodingReopenWith => '通过编码重新打开';
+
+  @override
+  String get encodingReopenWithDescription => '使用指定编码重新打开当前文件';
+
+  @override
+  String get encodingSaveWith => '通过编码保存';
+
+  @override
+  String get encodingSaveWithDescription => '使用指定编码保存当前文件';
+
+  @override
+  String get encodingSelectToReopen => '选择用于重新打开文件的编码';
+
+  @override
+  String get encodingSelectToSave => '选择用于保存文件的编码';
+
+  @override
+  String get encodingAutoDetect => '自动检测';
+
+  @override
+  String get encodingGuessed => '从内容推测';
+
+  @override
+  String get encodingDirtyReopenTitle => '通过编码重新打开';
+
+  @override
+  String get encodingDirtyReopenMessage => '此文件有未保存的更改。使用其他编码重新打开将放弃这些更改。';
+
+  @override
+  String get encodingDiscardAndReopen => '放弃并重新打开';
+
+  @override
+  String get generalSettingsFileEncoding => '默认文件编码';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      '读写文件时使用的默认字符集编码（files.encoding）。';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return '默认文件编码：$encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => '自动推测文件编码';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
 }

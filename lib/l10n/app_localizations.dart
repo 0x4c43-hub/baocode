@@ -11937,6 +11937,12 @@ abstract class AppLocalizations {
   /// **'Waiting for the browser…'**
   String get agySigningIn;
 
+  /// No description provided for @agyCheckingAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking account…'**
+  String get agyCheckingAccount;
+
   /// No description provided for @agySignedIn.
   ///
   /// In en, this message translates to:
@@ -11954,6 +11960,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not signed in'**
   String get agyNotSignedIn;
+
+  /// No description provided for @agyQuotaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan usage'**
+  String get agyQuotaTitle;
+
+  /// No description provided for @agyQuotaHowWeCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'How do we check usage?'**
+  String get agyQuotaHowWeCheck;
+
+  /// No description provided for @agyQuotaHowWeCheckDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.'**
+  String get agyQuotaHowWeCheckDetail;
+
+  /// No description provided for @agyQuotaNotChecked.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota has not been checked yet. Click Refresh to fetch.'**
+  String get agyQuotaNotChecked;
+
+  /// No description provided for @agyQuotaChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking quota…'**
+  String get agyQuotaChecking;
 
   /// No description provided for @agyRemoteInstallTitle.
   ///
@@ -16335,6 +16371,36 @@ abstract class AppLocalizations {
   /// **'Could not enhance the prompt: {error}'**
   String composerPolishFailed(String error);
 
+  /// No description provided for @generalSettingsComposerSendShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Send message'**
+  String get generalSettingsComposerSendShortcut;
+
+  /// No description provided for @generalSettingsComposerSendShortcutDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose which key sends a message in the chat input.'**
+  String get generalSettingsComposerSendShortcutDescription;
+
+  /// No description provided for @generalSettingsComposerSendEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter'**
+  String get generalSettingsComposerSendEnter;
+
+  /// No description provided for @generalSettingsComposerSendCtrlEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'Ctrl+Enter'**
+  String get generalSettingsComposerSendCtrlEnter;
+
+  /// No description provided for @generalSettingsComposerSendCmdEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'⌘Enter'**
+  String get generalSettingsComposerSendCmdEnter;
+
   /// No description provided for @generalSettingsComposerPolish.
   ///
   /// In en, this message translates to:
@@ -18364,7 +18430,7 @@ abstract class AppLocalizations {
   /// No description provided for @sshSettingsConfigHostsDescription.
   ///
   /// In en, this message translates to:
-  /// **'Changed in that file; their core is Automatic.'**
+  /// **'Changed in that file; pick the core each runs here.'**
   String get sshSettingsConfigHostsDescription;
 
   /// No description provided for @sshSettingsOpenConfig.
@@ -24570,6 +24636,120 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Copy on Selection'**
   String get termCopyOnSelection;
+
+  /// No description provided for @wbSelectEncoding.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Encoding'**
+  String get wbSelectEncoding;
+
+  /// No description provided for @cmdChangeEncoding.
+  ///
+  /// In en, this message translates to:
+  /// **'Change File Encoding'**
+  String get cmdChangeEncoding;
+
+  /// No description provided for @encodingSelectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Action'**
+  String get encodingSelectAction;
+
+  /// No description provided for @encodingReopenWith.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen with Encoding'**
+  String get encodingReopenWith;
+
+  /// No description provided for @encodingReopenWithDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen active file with a specific encoding'**
+  String get encodingReopenWithDescription;
+
+  /// No description provided for @encodingSaveWith.
+  ///
+  /// In en, this message translates to:
+  /// **'Save with Encoding'**
+  String get encodingSaveWith;
+
+  /// No description provided for @encodingSaveWithDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Save active file with a specific encoding'**
+  String get encodingSaveWithDescription;
+
+  /// No description provided for @encodingSelectToReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Select file encoding to reopen the file'**
+  String get encodingSelectToReopen;
+
+  /// No description provided for @encodingSelectToSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Select file encoding to save the file'**
+  String get encodingSelectToSave;
+
+  /// No description provided for @encodingAutoDetect.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto Detect'**
+  String get encodingAutoDetect;
+
+  /// No description provided for @encodingGuessed.
+  ///
+  /// In en, this message translates to:
+  /// **'Guessed from content'**
+  String get encodingGuessed;
+
+  /// No description provided for @encodingDirtyReopenTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen with Encoding'**
+  String get encodingDirtyReopenTitle;
+
+  /// No description provided for @encodingDirtyReopenMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This file has unsaved changes. Reopening with a different encoding will discard those changes.'**
+  String get encodingDirtyReopenMessage;
+
+  /// No description provided for @encodingDiscardAndReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard & Reopen'**
+  String get encodingDiscardAndReopen;
+
+  /// No description provided for @generalSettingsFileEncoding.
+  ///
+  /// In en, this message translates to:
+  /// **'Default File Encoding'**
+  String get generalSettingsFileEncoding;
+
+  /// No description provided for @generalSettingsFileEncodingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Default character set encoding used when reading and writing files (files.encoding).'**
+  String get generalSettingsFileEncodingDescription;
+
+  /// No description provided for @generalSettingsFileEncodingLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default File Encoding: {encoding}'**
+  String generalSettingsFileEncodingLabel(String encoding);
+
+  /// No description provided for @generalSettingsAutoGuessEncoding.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto Guess Encoding'**
+  String get generalSettingsAutoGuessEncoding;
+
+  /// No description provided for @generalSettingsAutoGuessEncodingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
+  String get generalSettingsAutoGuessEncodingDescription;
 }
 
 class _AppLocalizationsDelegate
