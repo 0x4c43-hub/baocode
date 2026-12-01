@@ -51,6 +51,18 @@ if kill -0 "$pid" 2>/dev/null; then
   fail "BaoCode 2 is still running"
 fi
 
+# The main process can quit while a browser-host helper outlives it. That
+# helper keeps the app bundle open, so install_built refuses to replace it.
+say "Quit; stopping leftover helpers"
+pkill -9 -f "$DEST/Contents/" || true
+for _ in $(seq 1 10); do
+  pgrep -f "$DEST/Contents/MacOS" >/dev/null 2>&1 || break
+  sleep 1
+done
+if pgrep -f "$DEST/Contents/MacOS" >/dev/null 2>&1; then
+  fail "BaoCode 2 helpers are still running"
+fi
+
 say "Quit; installing"
 if ! "$ROOT/tool/sync_custom.sh" --install-only; then
   fail "the install did not finish (see above)"
