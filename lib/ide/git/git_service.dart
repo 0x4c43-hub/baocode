@@ -30,6 +30,18 @@ import 'git_service_stub.dart'
 
 export 'package:bao_remote/git.dart';
 
+/// Environment for background Git network operations (auto-fetch) so credential
+/// helpers (Git Credential Manager, askpass) never pop up GUI login dialogs or
+/// browser auth windows.
+const nonInteractiveGitEnvironment = {
+  'GIT_TERMINAL_PROMPT': '0',
+  'GCM_INTERACTIVE': 'never',
+  'GCM_MODAL_PROMPT': 'false',
+  'GIT_ASKPASS': '',
+  'SSH_ASKPASS': '',
+  'SSH_ASKPASS_REQUIRE': 'never',
+};
+
 /// Runs `git` with [arguments] in [workingDirectory]; with [limit], reads
 /// only that many NUL-terminated records of its output (`runGit`'s); [stdin]
 /// is written to it, and [environment] added to its.
@@ -943,21 +955,33 @@ class IdeGitService {
   /// [--tags]` for every remote (`git.fetch`/`git.fetchAll`). [prune] drops
   /// remote-tracking refs gone from the remote; [pruneTags] drops tags the
   /// remote no longer has (Fetch's Prune and Delete variants).
+  ///
+  /// When [nonInteractive] is true (background auto-fetch), disables GUI
+  /// credential managers and askpass prompts in addition to terminal prompts
+  /// so an unauthenticated remote fails quietly instead of opening a login
+  /// dialog.
   Future<void> fetch({
     String? remote,
     bool tags = true,
     bool prune = false,
     bool pruneTags = false,
+    bool nonInteractive = false,
   }) async {
     await _requireRoot();
     _check(
       await _git([
+        if (nonInteractive) ...const [
+          '-c',
+          'credential.interactive=false',
+          '-c',
+          'core.askPass=',
+        ],
         'fetch',
         ?remote,
         if (remote == null) '--all',
         if (tags) '--tags',
         ...ideGitFetchPruneFlags(prune: prune, pruneTags: pruneTags),
-      ]),
+      ], environment: nonInteractive ? nonInteractiveGitEnvironment : null),
       remote == null ? 'Cannot fetch from all remotes.' : 'Cannot fetch.',
     );
   }
