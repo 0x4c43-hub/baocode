@@ -109,6 +109,12 @@ export FLUTTER_SUPPRESS_ANALYTICS=true
 
 cd "$ROOT"
 
+# Remember how we resolve an upstream conflict, and reuse that resolution
+# when the same conflict comes back. A conflict never seen before still
+# fails cleanly: no guessing at what a custom feature should mean.
+git config rerere.enabled true
+git config rerere.autoupdate true
+
 install_built() {
   source_app="$ROOT/build/macos/thin/arm64/BaoCode.app"
   if [ ! -d "$source_app" ]; then
