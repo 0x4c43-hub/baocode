@@ -210,11 +210,13 @@ if [ "$MERGE_UPSTREAM" = 1 ]; then
     merge_flags+=(--allow-unrelated-histories)
   fi
   if ! git merge "${merge_flags[@]}" "$upstream"; then
+    conflicts="$(git diff --name-only --diff-filter=U || true)"
+    git merge --abort || true
     echo "" >&2
     echo "Upstream conflicts with the local changes; nothing was built." >&2
     echo "Conflicts left in the working tree:" >&2
-    git diff --name-only --diff-filter=U >&2 || true
-    echo "Resolve them, commit, then run this script with --force." >&2
+    printf '%s\n' "$conflicts" >&2
+    echo "The checkout is back to its previous commit; BaoCode 2 keeps running." >&2
     restore_stash
     STASHED=0
     trap - EXIT
