@@ -23,6 +23,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# The app launches updates with a minimal PATH; keep Codex reachable there.
+export PATH="/opt/homebrew/bin:$PATH"
+
 # This machine's signing identity, if it has one: signing every build with
 # the same certificate keeps the app's privacy grants (macOS TCC) across
 # rebuilds. Not kept in the repository (tool/custom-signing.env).
@@ -217,16 +220,50 @@ if [ "$MERGE_UPSTREAM" = 1 ]; then
   fi
   if ! git merge "${merge_flags[@]}" "$upstream"; then
     conflicts="$(git diff --name-only --diff-filter=U || true)"
-    git merge --abort || true
-    echo "" >&2
-    echo "Upstream conflicts with the local changes; nothing was built." >&2
-    echo "Conflicts left in the working tree:" >&2
-    printf '%s\n' "$conflicts" >&2
-    echo "The checkout is back to its previous commit; BaoCode 2 keeps running." >&2
-    restore_stash
-    STASHED=0
-    trap - EXIT
-    exit 3
+    if [ -n "$conflicts" ] && command -v codex >/dev/null 2>&1; then
+      echo "==> Asking Codex to resolve: $conflicts"
+      if codex exec --ephemeral -C "$ROOT" -s workspace-write \
+          "Resolve the current Git merge conflicts in this checkout. Only edit the files listed by 'git diff --name-only --diff-filter=U'. Preserve both upstream's changes and this branch's custom features (BaoCode 2 identity, Git menu, inline blame, rz/sz, source updates). Remove every conflict marker and run 'flutter analyze lib test'. If a semantic choice is unclear or analysis fails, exit nonzero without committing. Do not run git commands; the calling script stages and commits."; then
+        remaining="$(git diff --name-only --diff-filter=U || true)"
+        if [ -z "$remaining" ]; then
+          if git grep -n -E '^(<<<<<<<|=======|>>>>>>>)' -- $conflicts >/dev/null 2>&1; then
+            echo "Codex left conflict markers behind." >&2
+            git merge --abort || true
+            restore_stash
+            STASHED=0
+            trap - EXIT
+            exit 3
+          fi
+          git add -- $conflicts
+          echo "==> Codex resolved the merge conflicts"
+        else
+          echo "Codex left conflicts unresolved: $remaining" >&2
+          git merge --abort || true
+          restore_stash
+          STASHED=0
+          trap - EXIT
+          exit 3
+        fi
+      else
+        echo "Codex could not resolve the conflicts safely." >&2
+        git merge --abort || true
+        restore_stash
+        STASHED=0
+        trap - EXIT
+        exit 3
+      fi
+    else
+      git merge --abort || true
+      echo "" >&2
+      echo "Upstream conflicts with the local changes; nothing was built." >&2
+      echo "Conflicts left in the working tree:" >&2
+      printf '%s\n' "$conflicts" >&2
+      echo "The checkout is back to its previous commit; BaoCode 2 keeps running." >&2
+      restore_stash
+      STASHED=0
+      trap - EXIT
+      exit 3
+    fi
   fi
 
   restore_stash
