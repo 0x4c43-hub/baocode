@@ -103,9 +103,15 @@ for command in git flutter dart; do
   fi
 done
 
-if [ -z "${DEVELOPER_DIR:-}" ] &&
-  [ -d /Volumes/MacMini/Applications/Xcode.app/Contents/Developer ]; then
-  export DEVELOPER_DIR=/Volumes/MacMini/Applications/Xcode.app/Contents/Developer
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+  for xcode in \
+    /Volumes/MacMini/Applications/Xcode.app \
+    /Volumes/MacMini/AppPorts.noindex/Xcode.app; do
+    if [ -d "$xcode/Contents/Developer" ]; then
+      export DEVELOPER_DIR="$xcode/Contents/Developer"
+      break
+    fi
+  done
 fi
 
 export FLUTTER_SUPPRESS_ANALYTICS=true
@@ -117,6 +123,12 @@ cd "$ROOT"
 # fails cleanly: no guessing at what a custom feature should mean.
 git config rerere.enabled true
 git config rerere.autoupdate true
+
+# Forget resolutions from earlier attempts. A bad auto-resolution would
+# otherwise be replayed as trusted history on every update.
+if [ -d .git/rr-cache ]; then
+  find .git/rr-cache -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+fi
 
 install_built() {
   source_app="$ROOT/build/macos/thin/arm64/BaoCode.app"
@@ -222,30 +234,37 @@ if [ "$MERGE_UPSTREAM" = 1 ]; then
     conflicts="$(git diff --name-only --diff-filter=U || true)"
     if [ -n "$conflicts" ] && command -v codex >/dev/null 2>&1; then
       echo "==> Asking Codex to resolve: $conflicts"
-      if codex exec --ephemeral -C "$ROOT" -s workspace-write \
-          "Resolve the current Git merge conflicts in this checkout. Only edit the files listed by 'git diff --name-only --diff-filter=U'. Preserve both upstream's changes and this branch's custom features (BaoCode 2 identity, Git menu, inline blame, rz/sz, source updates). Remove every conflict marker and run 'flutter analyze lib test'. If a semantic choice is unclear or analysis fails, exit nonzero without committing. Do not run git commands; the calling script stages and commits."; then
-        remaining="$(git diff --name-only --diff-filter=U || true)"
-        if [ -z "$remaining" ]; then
-          if git grep -n -E '^(<<<<<<<|=======|>>>>>>>)' -- $conflicts >/dev/null 2>&1; then
-            echo "Codex left conflict markers behind." >&2
-            git merge --abort || true
-            restore_stash
-            STASHED=0
-            trap - EXIT
-            exit 3
-          fi
-          git add -- $conflicts
-          echo "==> Codex resolved the merge conflicts"
-        else
-          echo "Codex left conflicts unresolved: $remaining" >&2
-          git merge --abort || true
-          restore_stash
-          STASHED=0
-          trap - EXIT
-          exit 3
+      prompt="Resolve the current Git merge conflicts in this checkout. Only edit the files listed by 'git diff --name-only --diff-filter=U'. Preserve both upstream's changes and this branch's custom features (BaoCode 2 identity, Git menu, inline blame, rz/sz, source updates), including imports and types those features require. Remove every conflict marker. If a semantic choice is unclear, exit nonzero without committing. Do not run git commands, tests, builds, or analyzers; the calling script verifies and stages the result."
+      analysis=""
+      resolved=0
+      for attempt in 1 2; do
+        if [ -n "$analysis" ]; then
+          echo "==> Asking Codex to fix analysis errors (attempt $attempt)"
+          prompt="The previous conflict resolution failed Flutter analysis with these errors:\n$analysis\nFix them without losing either upstream's changes or BaoCode 2's custom features. Only edit these conflicted files: $conflicts. Do not run git commands, tests, builds, or analyzers; the calling script verifies the result."
         fi
-      else
-        echo "Codex could not resolve the conflicts safely." >&2
+        if ! codex exec --ephemeral -C "$ROOT" -s workspace-write "$prompt"; then
+          echo "Codex could not resolve the conflicts safely." >&2
+          break
+        fi
+        if git grep -n -E '^(<<<<<<<|=======|>>>>>>>)' -- $conflicts >/dev/null 2>&1; then
+          echo "Codex left conflict markers behind." >&2
+          break
+        fi
+        git add -- $conflicts
+        remaining="$(git diff --name-only --diff-filter=U || true)"
+        if [ -n "$remaining" ]; then
+          echo "Codex left conflicts unresolved: $remaining" >&2
+          break
+        fi
+        if analysis="$(flutter analyze lib test 2>&1)"; then
+          echo "==> Codex resolved the merge conflicts"
+          resolved=1
+          break
+        fi
+        echo "$analysis" >&2
+      done
+      if [ "$resolved" != 1 ]; then
+        echo "Codex's conflict resolution failed verification." >&2
         git merge --abort || true
         restore_stash
         STASHED=0

@@ -170,6 +170,11 @@ Future<void> main(List<String> arguments) async {
       // Its symbols kept, to be saved before it is stripped below.
       '--extra-gen-snapshot-options=--no-strip',
     ], root.path);
+    // Finder writes this into directories it indexes on external volumes.
+    // Xcode can carry it into the bundle root on an incremental build,
+    // where codesign refuses to seal it.
+    final metadata = File('${bundle.path}/.metadata_never_index');
+    if (metadata.existsSync()) metadata.deleteSync();
     _step('Saving the Dart code\'s symbols, then stripping them');
     final app = File('${bundle.path}/$_appExecutable');
     final symbols = Directory('${root.path}/$_symbolsRelative')
