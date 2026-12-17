@@ -321,6 +321,31 @@ protocol_of() {
   git show "$1:packages/bao_remote/lib/src/protocol.dart" 2>/dev/null |
     sed -n 's/.*static const version = \([0-9][0-9]*\).*/\1/p' | head -1
 }
+# A published server's VERSION ends in a build hash, not a source commit.
+# Find the source commit by the app version it released, then read that
+# commit's protocol.
+protocol_of_release() {
+  local release="${1%%-*}" base build pubspec_version rev protocol
+  base="${release%.*}"
+  build="${release##*.}"
+  pubspec_version="$base+$build"
+  while read -r rev; do
+    protocol="$(git show "$rev:pubspec.yaml" 2>/dev/null |
+      sed -n 's/^version:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -1)"
+    if [ "$protocol" = "$pubspec_version" ]; then
+      local found
+      found="$(protocol_of "$rev")"
+      # The same version can hold an unreleased protocol bump (our merge of
+      # a post-release upstream commit). The published server was built at
+      # the release commit, so keep looking for that version's release.
+      if [ "$found" != "$(protocol_of HEAD)" ]; then
+        echo "$found"
+        return
+      fi
+    fi
+  done < <(git log --all --format='%H' -- pubspec.yaml)
+  protocol_of HEAD
+}
 if [ "$CARRY_REMOTE" = 0 ]; then
   app_version="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -1)"
   release_prefix="${app_version%%+*}"
@@ -343,6 +368,15 @@ if [ "$CARRY_REMOTE" = 0 ]; then
     "$(version_in "$remembered")"; do
     [ -n "$candidate" ] || continue
     [ "${candidate%%-*}" = "$wanted" ] || continue
+    candidate_protocol=""
+    if [ "$candidate" = "$remembered_version" ]; then
+      candidate_protocol="$remembered_protocol"
+    fi
+    [ -n "$candidate_protocol" ] || candidate_protocol="$(protocol_of_release "$candidate")"
+    if [ -n "$protocol" ] && [ "$candidate_protocol" != "$protocol" ]; then
+      echo "  Remote server: $candidate speaks protocol ${candidate_protocol:-?}, not $protocol; not reused" >&2
+      continue
+    fi
     if dart run tool/fetch_remote_server.dart "$candidate" \
       --out build/remote-release >/dev/null 2>&1; then
       published_version="$candidate"
@@ -359,7 +393,7 @@ if [ "$CARRY_REMOTE" = 0 ]; then
       --out build/remote-release >/dev/null 2>&1; then
       candidate="$(version_in build/remote-release/VERSION)"
       if [ -n "$candidate" ] && [ -n "$protocol" ] &&
-        [ "$(protocol_of "${candidate##*-}")" = "$protocol" ]; then
+        [ "$(protocol_of_release "$candidate")" = "$protocol" ]; then
         published_version="$candidate"
       fi
     fi
