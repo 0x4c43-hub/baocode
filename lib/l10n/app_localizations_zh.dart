@@ -2385,6 +2385,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolEdited => '已编辑';
 
   @override
+  String get toolEditFailed => '编辑失败';
+
+  @override
+  String get toolEditDenied => '编辑被拒';
+
+  @override
+  String get toolWriting => '正在写入';
+
+  @override
+  String get toolWrote => '已写入';
+
+  @override
+  String get toolWriteFailed => '写入失败';
+
+  @override
+  String get toolWriteDenied => '写入被拒';
+
+  @override
   String get toolRunning => '正在运行';
 
   @override
@@ -2782,6 +2800,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnCopy => '复制回复';
 
   @override
+  String get turnCopyAsImage => '复制为图片';
+
+  @override
   String get turnFork => '从这里 Fork';
 
   @override
@@ -3167,6 +3188,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => '为压缩预留';
+
+  @override
+  String get usageCompactContext => '压缩上下文';
 
   @override
   String get usagePromptCache => '提示缓存';
@@ -4044,6 +4068,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
+  String get themeObsidianIndigo => '曜石靛光 (Alpha)';
+
+  @override
   String get dateNow => '现在';
 
   @override
@@ -4215,6 +4242,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get scmInitializeRepository => '初始化仓库';
+
+  @override
+  String get scmRefusedOwnership =>
+      '当前打开的文件夹里有 Git 仓库，但 Git 拒绝读取：它的 .git 文件夹属于其他用户。重装系统、更换账户或从备份还原后会出现这种情况。出于安全考虑，Git 拒绝读取这类仓库（CVE-2022-24765）。';
+
+  @override
+  String get scmMarkSafe => '标记为安全并打开';
+
+  @override
+  String get scmMarkSafeConfirmTitle => '将这个仓库标记为安全？';
+
+  @override
+  String get scmMarkSafeConfirmAction => '确认标记为安全';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git 会把这个文件夹原样加入 safe.directory：\n\n$path\n\n之后 Git 会信任该仓库的配置和钩子。只标记你信任的文件夹。';
+  }
+
+  @override
+  String get scmGitUnavailable => '源代码管理需要 Git，但 Git 无法运行。';
 
   @override
   String get scmChanges => '更改';
@@ -4921,6 +4969,14 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String langSourceReadFailed(String name) {
+    return '无法获取“$name”的库源码。';
+  }
+
+  @override
+  String get langSourceUnavailable => '语言服务器未提供源码或反编译内容。';
+
+  @override
   String get langNavigationUnavailable => '此文件没有可用于代码跳转的语言服务器。';
 
   @override
@@ -5074,6 +5130,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get termStopAllTasks => '停止所有运行中的任务';
+
+  @override
+  String get termStopTaskUnsupported => '无法直接停止，请让 Agent 停止';
 
   @override
   String get termRunInNewTerminal => '在新终端中运行';
@@ -7743,6 +7802,30 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get appearanceSettingsPreferredLightTheme => '日间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      '处于自动模式且系统为浅色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return '日间首选主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => '夜间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      '处于自动模式且系统为深色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return '夜间首选主题：$theme';
+  }
+
+  @override
   String get appearanceSettingsChatWidth => '对话宽度';
 
   @override
@@ -7925,6 +8008,13 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get appearanceSettingsMessageTimesDescription =>
       '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => '复制图片品牌标识';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      '将回复复制为图片时，在右下角显示 BaoCode 品牌标识。';
 
   @override
   String chatDateYearMonthDay(int year, String month, int day) {
@@ -9995,6 +10085,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashSortManual => '自定义（拖动排序）';
 
   @override
+  String get stashGroupingDefault => '默认';
+
+  @override
   String get stashSortUpdated => '最近编辑';
 
   @override
@@ -11407,11 +11500,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashNewsMarked => '标为未读';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news（与你无关）';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -11420,9 +11508,6 @@ class AppLocalizationsZh extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => '所有新动态';
 
   @override
   String get stashMarkSeen => '标为已读';
@@ -13685,6 +13770,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatQuotaDetail => 'Claude Code 自带模型这段时间用掉了多少订阅额度，按每次调用后记下的额度计算。';
 
   @override
+  String ustatNextResetAt(String value) {
+    return '下次重置：$value';
+  }
+
+  @override
   String get ustatQuotaFiveHour => '5 小时额度';
 
   @override
@@ -14427,4 +14517,101 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get claudeSettingsGuardTitle => '检测到 Claude Code 配置被修改';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      '你的 Claude Code 配置文件中存在外部接管或覆盖项。直接修改该文件（或让第三方工具接管）会导致上下文大小、模型、思考强度等选项失效或异常。';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return '疑似由 $source 写入。请通过 BaoCode 的「设置 → 模型」统一管理上游，避免修改 Claude Code 原生配置文件。';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      '建议不要直接修改 Claude Code 配置文件，改在 BaoCode 的「设置 → 模型」中添加和切换自定义上游。';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      '点击「恢复默认」会先将原文件备份为 settings.json.bak，并仅移除上述接管与覆盖项，保留插件、权限、钩子等其他设置。';
+
+  @override
+  String get claudeSettingsGuardKindGateway => '网关与鉴权接管';
+
+  @override
+  String get claudeSettingsGuardKindModel => '模型与选择器接管';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => '上下文与思考覆盖';
+
+  @override
+  String get claudeSettingsGuardRestore => '恢复默认';
+
+  @override
+  String get claudeSettingsGuardOpenModels => '前往模型设置';
+
+  @override
+  String get claudeSettingsGuardIgnore => '暂不处理';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return '无法恢复默认配置：$error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    return '检测到 ~/.claude/settings.json 中存在 $count 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => '查看并恢复';
+
+  @override
+  String get claudeSettingsGuardReviewEnv => '查看详情';
+
+  @override
+  String get claudeSettingsGuardEnvTitle => '本机 / 系统环境变量';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      '以上变量来自系统或终端环境（如 Windows 用户/系统环境变量或 shell 配置文件），BaoCode 无法自动移除，请手动删除后重启 BaoCode。';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    return '检测到本机环境变量中存在 $count 项外部接管或覆盖配置，可能干扰 Claude Code 模型或上下文选择。';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '检测到 ~/.claude/settings.json 中有 $fileCount 项、本机环境变量中有 $envCount 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    return '$count 个 Git 主机已折叠';
+  }
+
+  @override
+  String get remoteSourceConfig => '来自 ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL 子系统';
+
+  @override
+  String get remoteConfigManagedHint => '连接地址与登录凭据由 ~/.ssh/config 管理。';
+
+  @override
+  String get remoteWslHint => '直接连接本机 WSL 发行版，无需 SSH 凭据。';
+
+  @override
+  String get remoteOpenSshConfig => '打开 ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
 }

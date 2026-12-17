@@ -29,6 +29,8 @@ import '../keybindings/keybinding_service.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_surface_style.dart';
+import 'islands.dart' show IslandSurface;
 import '../theme/codicons.dart';
 
 /// A chat's background commands, as a [TerminalDeck] (and the IDE's
@@ -199,8 +201,12 @@ class _TerminalDeckState extends State<TerminalDeck> {
       // What it showed before is free for the other place.
       widget.hosts.release(widget.place, except: shell);
       final here = shell != null && widget.hosts.take(shell, widget.place);
+      final style = ThemeSurfaceStyle.current;
+      final transparentInIsland = style != null && IslandSurface.on(context);
       return ColoredBox(
-        color: TerminalDeck.background,
+        color: transparentInIsland
+            ? Colors.transparent
+            : TerminalDeck.background,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -220,8 +226,9 @@ class _TerminalDeckState extends State<TerminalDeck> {
     bool here,
   ) {
     final terminals = widget.terminals;
+    final style = ThemeSurfaceStyle.current;
     return IdeTabStrip(
-      line: AppColors.partBorder,
+      line: style?.cardHeaderDividerColor ?? AppColors.partBorder,
       small: true,
       child: Row(
         children: [
@@ -459,6 +466,10 @@ class _TerminalDeckState extends State<TerminalDeck> {
   ) {
     final l10n = context.l10n;
     final terminals = widget.terminals;
+    final termBg =
+        ThemeSurfaceStyle.current != null && IslandSurface.on(context)
+        ? Colors.transparent
+        : TerminalDeck.background;
     switch (current) {
       case final TerminalInstance shell:
         // Live in both places: the one that has it as its view, the other
@@ -473,7 +484,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
             skipShell: widget.skipShell,
             onKill: () => terminals!.kill(shell),
             onOpenLink: widget.onOpenLink,
-            background: TerminalDeck.background,
+            background: termBg,
           ),
         );
       case final String id:
@@ -484,12 +495,12 @@ class _TerminalDeckState extends State<TerminalDeck> {
           task: task,
           command: source.commandOf(task),
           files: widget.files!,
-          onStop: () => source.stop(task),
+          onStop: task.stoppable ? () => source.stop(task) : null,
           root: source.root,
           linkStat: terminals?.backend.linkStat,
           skipShell: widget.skipShell,
           onOpenLink: widget.onOpenLink,
-          background: TerminalDeck.background,
+          background: termBg,
         );
       default:
         return _Note(
@@ -630,7 +641,10 @@ class _TasksTab extends StatelessWidget {
   /// or all those ended.
   List<List<IdeMenuEntry>> _actions(AppLocalizations l10n, KernelTask task) {
     bool runs(KernelTask task) => task.status == CommandStatus.running;
-    final running = list.where(runs).toList();
+    final stoppable = [
+      for (final task in list)
+        if (runs(task) && task.stoppable) task,
+    ];
     final ended = [
       for (final task in list)
         if (!runs(task)) task,
@@ -641,12 +655,12 @@ class _TasksTab extends StatelessWidget {
         unawaited(Clipboard.setData(ClipboardData(text: text)));
     return [
       [
-        if (runs(task))
+        if (runs(task) && task.stoppable)
           IdeMenuAction(l10n.chatStop, onSelected: () => tasks.stop(task)),
-        if (running.length > 1)
+        if (stoppable.length > 1)
           IdeMenuAction(
             l10n.termStopAllTasks,
-            onSelected: () => running.forEach(tasks.stop),
+            onSelected: () => stoppable.forEach(tasks.stop),
           ),
       ],
       [

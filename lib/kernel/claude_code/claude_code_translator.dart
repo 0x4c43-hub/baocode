@@ -1709,6 +1709,10 @@ class ClaudeTranslator {
       :final files,
     )) {
       final said = _string(input['description'])?.trim() ?? '';
+      final savedFiles = switch ((files, output)) {
+        (final files?, final output?) => files(output),
+        _ => const <String>[],
+      };
       return ToolCallItem(
         kind: kind,
         tool: name,
@@ -1720,10 +1724,7 @@ class ClaudeTranslator {
         status: status,
         output: output,
         images: images,
-        imageFiles: switch ((files, output)) {
-          (final files?, final output?) => files(output),
-          _ => imageFiles,
-        },
+        imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
       );
     }
     if (name.startsWith('mcp__')) {
@@ -1776,9 +1777,7 @@ class ClaudeTranslator {
       ),
       'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => ToolCallItem(
         kind: ToolKind.edit,
-        label: name == 'Write'
-            ? tense('Wrote', 'Writing')
-            : tense('Edited', 'Editing'),
+        tool: name,
         target: base(path('file_path') ?? path('notebook_path')),
         path: path('file_path') ?? path('notebook_path'),
         status: status,
@@ -2862,6 +2861,7 @@ class ClaudeTranslator {
           _tasks[taskId] = task.copyWith(
             status: _taskStatus(patch['status']) ?? task.status,
             background: patch['is_backgrounded'] as bool?,
+            stoppable: patch['stoppable'] as bool?,
             description: _string(patch['description']),
             summary: _string(patch['error']) ?? _string(patch['summary']),
             outputFile: _string(patch['output_file']),
@@ -3560,6 +3560,7 @@ class ClaudeTranslator {
           case 'edit_file' || 'write_file':
             return ToolCallItem(
               kind: ToolKind.edit,
+              tool: step.toolName == 'write_file' ? 'Write' : 'Edit',
               target: step.target ?? step.title,
               path: step.path,
               status: toolStatus,

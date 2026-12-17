@@ -36,7 +36,8 @@ import '../antigravity/agy_runtime.dart'
         AgyRuntime,
         agyLocalBrainDir,
         agyLocalQuotaUpdates,
-        isAgySignInRequired;
+        isAgySignInRequired,
+        maskEmail;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -186,6 +187,9 @@ class ClaudeCodeKernel
     _providers.addListener(_providersChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
     _live.add(this);
+    if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
+      scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
+    }
     _sessionId = _context.resume?.id;
     final settings = _context.settings;
     _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
@@ -408,10 +412,21 @@ class ClaudeCodeKernel
   static set modelCache(GlobalStorage? storage) {
     _modelCache = storage;
     _last = null;
+    _modelCacheFingerprint = null;
+    _modelsFreshThisRun = false;
+    _modelRefreshWanted = false;
+    _modelCacheEpoch++;
+    _modelProbe = null;
   }
 
   static GlobalStorage? _modelCache;
   static const modelCacheKey = 'claudeCode.models';
+  static const modelCacheFingerprintKey = 'claudeCode.modelsFingerprint';
+  static String? _modelCacheFingerprint;
+  static bool _modelsFreshThisRun = false;
+  static bool _modelRefreshWanted = false;
+  static int _modelCacheEpoch = 0;
+  static Future<void>? _modelProbe;
 
   /// Where what each turn took and spent is kept (main.dart sets it), for
   /// its footer to show again when the session is opened later; none
@@ -506,19 +521,159 @@ class ClaudeCodeKernel
   }
 
   /// Keeps [models] (the CLI's own, as listed) in [modelCache], when they
-  /// changed.
-  static void _keepModels(List<Map<Object?, Object?>> models) {
+  /// changed, recording the latest settings fingerprint alongside them.
+  static Future<void> _keepModels(List<Map<Object?, Object?>> models) async {
+    _modelsFreshThisRun = true;
     final storage = _modelCache;
     if (storage == null) return;
     final kept = storage.get<List<Object?>>(modelCacheKey);
-    if (kept != null && jsonEncode(kept) == jsonEncode(models)) return;
-    unawaited(
-      storage
-          .set(modelCacheKey, models)
-          .catchError(
-            (Object error) => debugPrint('$modelCacheKey not kept: $error'),
-          ),
-    );
+    if (kept == null || jsonEncode(kept) != jsonEncode(models)) {
+      try {
+        await storage.set(modelCacheKey, models);
+      } on Object catch (error) {
+        debugPrint('$modelCacheKey not kept: $error');
+      }
+    }
+    final fingerprint = _modelCacheFingerprint;
+    if (fingerprint != null &&
+        storage.get<String>(modelCacheFingerprintKey) != fingerprint) {
+      try {
+        await storage.set(modelCacheFingerprintKey, fingerprint);
+      } on Object catch (error) {
+        debugPrint('$modelCacheFingerprintKey not kept: $error');
+      }
+    }
+  }
+
+  /// Synchronizes the cached Claude Code model list with [fingerprint] (from
+  /// `~/.claude/settings.json` and the process environment).
+  ///
+  /// When the fingerprint changed, or [forceInvalidate] is true (e.g. after
+  /// Restore Defaults), drops the stale `claudeCode.models` cache, clears the
+  /// in-memory catalog on local sessions, releases idle local builtin CLI
+  /// processes so they pick up the updated settings, and optionally triggers a
+  /// lightweight background `initialize` probe to repopulate the picker.
+  static Future<void> syncModelCache({
+    required String fingerprint,
+    bool forceInvalidate = false,
+    bool refresh = true,
+  }) async {
+    _modelCacheFingerprint = fingerprint;
+    final storage = _modelCache;
+    final keptFingerprint = storage?.get<String>(modelCacheFingerprintKey);
+    final keptModels = storage?.get<List<Object?>>(modelCacheKey);
+    final hasKeptModels = keptModels != null && keptModels.isNotEmpty;
+
+    final mismatch = keptFingerprint != fingerprint;
+    final legacyAlreadyFresh = keptFingerprint == null && _modelsFreshThisRun;
+    final shouldInvalidate =
+        forceInvalidate || (mismatch && !legacyAlreadyFresh);
+
+    if (shouldInvalidate) {
+      _modelCacheEpoch++;
+      _modelsFreshThisRun = false;
+      _last = null;
+      if (storage != null) {
+        try {
+          await storage.set(modelCacheKey, null);
+          await storage.set(modelCacheFingerprintKey, fingerprint);
+        } on Object catch (error) {
+          debugPrint('$modelCacheKey not cleared: $error');
+        }
+      }
+      for (final kernel in List.of(_live)) {
+        if (kernel._disposed || kernel._remoteHost != null) continue;
+        kernel._catalog = kernel._catalog.copyWith(models: const []);
+        kernel._fallback = null;
+        if (kernel._transport != null && kernel._launchedProvider.isEmpty) {
+          kernel.release();
+        }
+        kernel.emitInfoChanged();
+      }
+      if (refresh) {
+        _modelRefreshWanted = true;
+        unawaited(refreshBuiltinModels());
+      }
+      return;
+    }
+
+    if (storage != null && keptFingerprint != fingerprint) {
+      try {
+        await storage.set(modelCacheFingerprintKey, fingerprint);
+      } on Object catch (error) {
+        debugPrint('$modelCacheFingerprintKey not kept: $error');
+      }
+    }
+    if (!hasKeptModels && !_modelsFreshThisRun && refresh) {
+      _modelRefreshWanted = true;
+      unawaited(refreshBuiltinModels());
+    }
+  }
+
+  /// Probes Claude Code's `initialize` once with `persist: false` to refresh
+  /// its own model catalog without starting a conversation or sending a model
+  /// call. No-op when no local session offers the builtin Claude Code upstream.
+  static Future<void> refreshBuiltinModels() {
+    if (_modelProbe case final active?) return active;
+    final host = _live
+        .where(
+          (kernel) =>
+              !kernel._disposed &&
+              kernel._remoteHost == null &&
+              kernel._builtinOffered,
+        )
+        .firstOrNull;
+    if (host == null) return Future<void>.value();
+    _modelRefreshWanted = false;
+    final epoch = _modelCacheEpoch;
+    final probe = _probeBuiltinModels(host, epoch);
+    _modelProbe = probe;
+    return probe.whenComplete(() {
+      if (identical(_modelProbe, probe)) _modelProbe = null;
+    });
+  }
+
+  static Future<void> _probeBuiltinModels(
+    ClaudeCodeKernel host,
+    int epoch,
+  ) async {
+    ClaudeCodeTransport? transport;
+    StreamSubscription<Map<String, Object?>>? subscription;
+    try {
+      transport = await host._start(
+        ClaudeLaunch(cwd: host._cwd, permissionMode: 'default', persist: false),
+      );
+      final control = ControlChannel(transport.write);
+      subscription = transport.messages.listen((message) {
+        if (message['type'] == ClaudeExit.type) control.failAll('exited');
+        control.receive(message);
+      });
+      final response = await control.request('initialize', {
+        'promptSuggestions': false,
+      }, const Duration(seconds: 30));
+      if (epoch != _modelCacheEpoch) return;
+      final listed = _withoutDuplicateCustomModels([
+        for (final raw in response['models'] as List? ?? const [])
+          if (raw is Map) raw.cast<Object?, Object?>(),
+      ]);
+      if (listed.isEmpty) return;
+      await _keepModels(listed);
+      final models = [
+        for (final raw in listed) _ModelInfo.from(raw.cast<String, Object?>()),
+      ];
+      _lastCatalog = _lastCatalog.copyWith(models: models);
+      for (final kernel in List.of(_live)) {
+        if (kernel._disposed || kernel._remoteHost != null) continue;
+        kernel._catalog = kernel._catalog.copyWith(models: models);
+        kernel.emitInfoChanged();
+      }
+    } on Object {
+      // Unreachable or unauthenticated CLI: leave the picker on its Default
+      // fallback until a session starts on it.
+    } finally {
+      if (subscription != null) unawaited(subscription.cancel());
+      transport?.close();
+    }
   }
 
   /// The model asked for, as the CLI names it (e.g. `opus[1m]`), or a
@@ -1137,9 +1292,14 @@ class ClaudeCodeKernel
     _applyMode();
   }
 
+  static final _swarmSlashPattern = RegExp(r'^/swarm(?:\s|$)');
+
   @override
   void send(KernelTurn sent) {
     if (_sent.containsKey(sent.id)) return;
+    if (_work == 'plan' && _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
+      startBuilding();
+    }
     var turn = sent;
     if (_startsPlan) {
       _startsPlan = false;
@@ -2631,10 +2791,14 @@ class ClaudeCodeKernel
                 ? error
                 : '$error\n\n$hint';
           }
-        } else if (builtinLogin && host != null && _notLoggedIn(error)) {
+        } else if (builtinLogin &&
+            host != null &&
+            !_isPermissionError(message) &&
+            _notLoggedIn(error)) {
           // On a host over SSH running Claude Code's built-in login: explain
           // why it may appear logged out (e.g. locked macOS keychain) and how
-          // to fix it. Never attach this to Antigravity or custom upstreams.
+          // to fix it. Never attach this to Antigravity, custom upstreams, or
+          // authenticated 403 permission denials (e.g. org-disabled OAuth).
           noticeText = '$error\n\n${remoteLoginHint(host)}';
         } else {
           noticeText = error;
@@ -2767,10 +2931,16 @@ class ClaudeCodeKernel
 
   /// The plan's limits as last told, by their type (`five_hour`…), for the
   /// calls kept.
-  static Map<String, double> get _quota => {
-    for (final limit in _limits)
-      _limitTypes[limit.label] ?? limit.label: limit.utilization,
-  };
+  static ClaudeQuotaReading get _quota {
+    final utilization = <String, double>{};
+    final resetsAt = <String, DateTime>{};
+    for (final limit in _limits) {
+      final type = _limitTypes[limit.label] ?? limit.label;
+      utilization[type] = limit.utilization;
+      if (limit.resetsAt case final at?) resetsAt[type] = at;
+    }
+    return (utilization: utilization, resetsAt: resetsAt);
+  }
 
   static final _limitTypes = {
     for (final type in const [
@@ -2983,6 +3153,14 @@ class ClaudeCodeKernel
   List<RateLimitWindow> get accountLimits =>
       _onAgy ? _currentAgyLimits : _limits;
 
+  @override
+  String? get usageAccount {
+    if (!_onAgy) return null;
+    final raw = AgyRuntime.local.signedInAccount?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return maskEmail(raw);
+  }
+
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
   static Future<void>? _fetchingUsage;
@@ -3172,6 +3350,7 @@ class ClaudeCodeKernel
         limits: _onAgy ? _currentAgyLimits : _limits,
         limitsState: _onAgy ? _agyLimitsState : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
+        account: usageAccount,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,
@@ -3473,9 +3652,20 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [text] says Claude Code is not logged in.
+  /// Whether a `result` error message is an authenticated permission denial
+  /// (e.g. HTTP 403 `oauth_not_allowed_for_organization`), not a missing login.
+  static bool _isPermissionError(Map<String, Object?> message) =>
+      message['api_error_type'] == 'permission_error' ||
+      message['api_error_code'] == 'oauth_not_allowed_for_organization';
+
+  /// Whether [text] says Claude Code is not logged in (excluding authenticated
+  /// organization-policy denials that mention "API key" as an alternative).
   static bool _notLoggedIn(String text) {
     final lower = text.toLowerCase();
+    if (lower.contains('disabled claude subscription access') ||
+        lower.contains('oauth_not_allowed_for_organization')) {
+      return false;
+    }
     return lower.contains('login') ||
         lower.contains('api key') ||
         lower.contains('authenticat');
@@ -3894,7 +4084,7 @@ class ClaudeCodeKernel
       for (final raw in response['models'] as List? ?? const [])
         if (raw is Map) raw.cast<Object?, Object?>(),
     ]);
-    if (own) _keepModels(listed);
+    if (own) unawaited(_keepModels(listed));
     _catalog = _lastCatalog = _catalog.copyWith(
       commands: _commandsFrom(response['commands']),
       models: own
