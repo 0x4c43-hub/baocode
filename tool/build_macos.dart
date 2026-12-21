@@ -172,6 +172,10 @@ Future<void> main(List<String> arguments) async {
       // Settings → Updates runs this checkout's tool/sync_custom.sh.
       '--dart-define=BAOCODE_SOURCE_DIR=${root.path}',
       if (channel) '--dart-define=BAOCODE_CHANNEL=true',
+      if ((Platform.environment['BAOCODE_PLUGIN_BASELINE'] ?? '')
+          .trim()
+          .isNotEmpty)
+        '--dart-define=BAOCODE_PLUGIN_BASELINE=${Platform.environment['BAOCODE_PLUGIN_BASELINE']!.trim()}',
       // Its symbols kept, to be saved before it is stripped below.
       '--extra-gen-snapshot-options=--no-strip',
     ], root.path);

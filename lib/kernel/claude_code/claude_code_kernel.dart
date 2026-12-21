@@ -12,7 +12,9 @@ import '../../chat/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
 import '../../chat/composer/remote_drops.dart';
 import '../../models/codex/codex_service.dart';
+import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
+import '../../models/model_brand.dart';
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -22,7 +24,6 @@ import '../../models/plugin_quota_windows.dart'
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
-import '../../remote/remote_plugin_host.dart' show RemotePluginSetups;
 import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
@@ -1025,7 +1026,7 @@ class ClaudeCodeKernel
       _usage = switch (plugin) {
         // Claude-stream plugins (such as Antigravity) bypass the local proxy:
         // record turn, subagent, and swarm worker calls directly.
-        (:final record, modelId: _)
+        (:final record, modelId: final selectedModel)
             when record.id == 'antigravity' ||
                 record.manifest.protocolMode ==
                     KernelPluginManifest.claudeStreamProtocolMode =>
@@ -1034,8 +1035,32 @@ class ClaudeCodeKernel
             session: () => _sessionId,
             provider: record.id,
             providerName: record.manifest.label,
+            protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
+            initialModel: selectedModel == pluginDefaultModelId
+                ? null
+                : selectedModel,
+            fallbackModel: record.id == 'antigravity'
+                ? 'antigravity'
+                : record.id,
+            recordEmptyFailures: record.id == 'antigravity',
             effort: effort,
           ),
+        // Events-mode plugins (native ACP and custom CLI plugins) also bypass
+        // the local proxy: record one call per turn from `result` without
+        // double-counting `assistant` / `stream_event` messages.
+        (:final record, modelId: final selectedModel) => AgyUsageMeter(
+          record: (call, {trace}) => UsageLedger.current.record(call),
+          session: () => _sessionId,
+          provider: record.id,
+          providerName: record.manifest.label,
+          protocol: 'plugin',
+          initialModel: selectedModel == pluginDefaultModelId
+              ? null
+              : selectedModel,
+          fallbackModel: record.id,
+          recordEmptyFailures: false,
+          effort: effort,
+        ),
         null when custom == null => ClaudeUsageMeter(
           record: (call, {trace}) =>
               UsageLedger.current.record(call, trace: trace),
@@ -1108,13 +1133,6 @@ class ClaudeCodeKernel
       }
       _syncContextWindow();
     } on ClaudeUnavailable catch (error) {
-      _markRemotePluginSetup(
-        _launched?.pluginId,
-        _remoteHost,
-        error.detail == null
-            ? error.message
-            : '${error.message}\n${error.detail}',
-      );
       _fail(
         error.message,
         error.detail,
@@ -1135,7 +1153,6 @@ class ClaudeCodeKernel
         _failExit(stderr, executable);
       }
       final pluginId = _launched?.pluginId;
-      _markRemotePluginSetup(pluginId, _remoteHost, '$error');
       // Exited while starting: what it said is kept (see _exited).
       if (_health.status != KernelHealthStatus.failed) {
         final name = switch (pluginId) {
@@ -1584,11 +1601,21 @@ class ClaudeCodeKernel
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
+      final hasBreakdown =
+          usage.inputTokens != null ||
+          usage.outputTokens != null ||
+          usage.cacheReadTokens != null ||
+          usage.cacheCreationTokens != null;
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheCreationTokens: usage.cacheCreationTokens,
+        reasoningTokens: usage.reasoningTokens,
+        totalTokens: hasBreakdown ? null : usage.totalTokens,
         tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
+        model: usage.model,
       );
     }
     for (final MapEntry(key: id, value: permission) in _permissions.entries) {
@@ -2813,6 +2840,12 @@ class ClaudeCodeKernel
       turnCost = _cost! >= before ? _cost! - before : _cost;
       _reportStats();
     }
+    if (_onPlugin) {
+      if (message['turn_cost_usd'] case final num cost
+          when cost.isFinite && cost >= 0) {
+        turnCost = cost.toDouble();
+      }
+    }
     var pluginSignInNeeded = false;
     if (message['is_error'] == true && message['result'] is String) {
       final error = message['result'] as String;
@@ -2824,7 +2857,6 @@ class ClaudeCodeKernel
         final builtinLogin = _launchedProvider.isEmpty;
         final String noticeText;
         if (pluginId != null) {
-          _markRemotePluginSetup(pluginId, host, error);
           if (_looksLikeSignInRequired(error)) {
             pluginSignInNeeded = true;
           }
@@ -2859,13 +2891,8 @@ class ClaudeCodeKernel
       // Its tokens as the result counts them, for when none streamed (its
       // API time is the session's, too coarse for a speed).
       usage: switch (message['usage']) {
-        final Map<Object?, Object?> usage => TurnUsage(
-          inputTokens: [
-            'input_tokens',
-            'cache_creation_input_tokens',
-            'cache_read_input_tokens',
-          ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0)),
-          outputTokens: claudeInt(usage['output_tokens']),
+        final Map<Object?, Object?> usage => _turnUsageFromResult(
+          usage,
           costUsd: turnCost,
         ),
         _ => TurnUsage(costUsd: turnCost),
@@ -2878,6 +2905,31 @@ class ClaudeCodeKernel
     } else {
       unawaited(_refreshContext(completed: _custom == null || _onPlugin));
     }
+  }
+
+  TurnUsage _turnUsageFromResult(
+    Map<Object?, Object?> usage, {
+    double? costUsd,
+  }) {
+    final input = [
+      'input_tokens',
+      'cache_creation_input_tokens',
+      'cache_read_input_tokens',
+    ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0));
+    final output = claudeInt(usage['output_tokens']);
+    // Preserve total-only plugin usage for turn display without mis-attributing
+    // the count as input/output breakdown tokens.
+    final totalOnly = switch (claudeInt(usage['total_tokens'])) {
+      final int n when _onPlugin && n > 0 && input == 0 && (output ?? 0) == 0 =>
+        n,
+      _ => null,
+    };
+    return TurnUsage(
+      inputTokens: totalOnly != null ? null : input,
+      outputTokens: totalOnly != null ? null : output,
+      totalTokens: totalOnly,
+      costUsd: costUsd,
+    );
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -3141,10 +3193,7 @@ class ClaudeCodeKernel
   PluginQuotaSnapshot? get _pluginQuotaSnapshot {
     final plugin = _plugin;
     if (plugin == null) return null;
-    return KernelPluginManager.current?.quotaOf(
-      plugin.record.id,
-      host: _remoteHost,
-    );
+    return KernelPluginManager.current?.quotaOf(plugin.record.id);
   }
 
   List<RateLimitWindow> get _currentPluginLimits {
@@ -3157,15 +3206,14 @@ class ClaudeCodeKernel
     final plugin = _plugin;
     final manager = KernelPluginManager.current;
     if (plugin == null || manager == null) return LimitsState.idle;
-    final host = _remoteHost;
-    if (manager.isLoadingQuota(plugin.record.id, host: host)) {
+    if (manager.isLoadingQuota(plugin.record.id)) {
       return LimitsState.checking;
     }
-    final snapshot = manager.quotaOf(plugin.record.id, host: host);
+    final snapshot = manager.quotaOf(plugin.record.id);
     if (snapshot != null && !isPluginQuotaEmpty(snapshot)) {
       return LimitsState.idle;
     }
-    if (manager.quotaError(plugin.record.id, host: host) != null) {
+    if (manager.quotaError(plugin.record.id) != null) {
       return LimitsState.unavailable;
     }
     return LimitsState.idle;
@@ -3221,11 +3269,11 @@ class ClaudeCodeKernel
       }
       final manager = KernelPluginManager.current;
       if (manager == null) return Future.value();
-      return manager
-          .refreshPluginQuota(plugin.record.id, force: force, host: _remoteHost)
-          .then((_) {
-            if (!_disposed) _reportStats();
-          });
+      return manager.refreshPluginQuota(plugin.record.id, force: force).then((
+        _,
+      ) {
+        if (!_disposed) _reportStats();
+      });
     }
     if (!force &&
         _usageFetchedAt != null &&
@@ -3600,7 +3648,6 @@ class ClaudeCodeKernel
         .join('\n');
     final pluginId = _launched?.pluginId;
     final host = _remoteHost;
-    _markRemotePluginSetup(pluginId, host, stderr);
     _setHealth(
       KernelHealth(
         KernelHealthStatus.failed,
@@ -3680,20 +3727,6 @@ class ClaudeCodeKernel
 
   static bool _looksLikeSignInRequired(String text) =>
       _signInRequiredPattern.hasMatch(text);
-
-  static void _markRemotePluginSetup(
-    String? pluginId,
-    String? host,
-    String text,
-  ) {
-    if (pluginId == null || host == null) return;
-    final setup = RemotePluginSetups.instance.of(host, pluginId);
-    if (text.toLowerCase().contains('not installed')) {
-      setup.markNeedsInstall();
-    } else if (_looksLikeSignInRequired(text)) {
-      setup.markNeedsSignIn();
-    }
-  }
 
   static String _failureMessage(
     String stderr, {
@@ -4354,10 +4387,9 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [plugin] is offered for this session (all enabled plugins locally;
-  /// only plugins declaring `supportsRemote` on SSH/WSL projects).
-  bool _pluginOffered(InstalledPluginRecord plugin) =>
-      !RemoteLocation.isRemote(_cwd) || plugin.manifest.supportsRemote;
+  /// Whether [plugin] is offered for this session (all enabled local plugins
+  /// work on both local and remote SSH/WSL projects via the remote MCP bridge).
+  bool _pluginOffered(InstalledPluginRecord plugin) => true;
 
   ({InstalledPluginRecord record, String modelId})? _resolvePlugin(
     String? ref,
@@ -4382,7 +4414,7 @@ class ClaudeCodeKernel
     if (manager == null) return null;
     final first = manager.enabledPlugins.where(_pluginOffered).firstOrNull;
     if (first == null) return null;
-    final cached = manager.cachedModelsOf(first.id, host: _remoteHost);
+    final cached = manager.cachedModelsOf(first.id);
     return cached.isEmpty
         ? pluginModelRef(first.id)
         : pluginModelRef(first.id, cached.first.id);
@@ -4393,10 +4425,7 @@ class ClaudeCodeKernel
       pluginId;
 
   List<KernelOption> _pluginEffortOptions(String pluginId, String modelId) {
-    final efforts = KernelPluginManager.current?.cachedEffortsOf(
-      pluginId,
-      host: _remoteHost,
-    );
+    final efforts = KernelPluginManager.current?.cachedEffortsOf(pluginId);
     if (efforts == null || efforts.isEmpty) return const [];
     return efforts[modelId] ?? efforts['*'] ?? const [];
   }
@@ -4707,61 +4736,90 @@ class ClaudeCodeKernel
     return _variantOf(model)?.effortLevels ?? const [];
   }
 
+  static final _recommendedSuffix = RegExp(
+    r'\s*\(recommended\)$',
+    caseSensitive: false,
+  );
+
+  bool _modelOptionsDirty = true;
+  bool? _modelOptionsBuiltinOffered;
+  KernelPluginManager? _modelOptionsManager;
+  String? _modelOptionsPicked;
+  List<_ModelInfo>? _modelOptionsCatalogModels;
+  List<KernelOption> _modelOptionsCache = const [];
+
+  List<KernelOption> _modelOptions() {
+    final builtinOffered = _builtinOffered;
+    final manager = KernelPluginManager.current;
+    final picked = _pickedModel;
+    final catalogModels = _catalog.models;
+    if (!_modelOptionsDirty &&
+        builtinOffered == _modelOptionsBuiltinOffered &&
+        identical(manager, _modelOptionsManager) &&
+        picked == _modelOptionsPicked &&
+        identical(catalogModels, _modelOptionsCatalogModels)) {
+      return _modelOptionsCache;
+    }
+    final providers = _providers.enabled;
+    final fresh = [
+      // Shown unless turned off in Settings → Models; never on BaoCode's
+      // own core, which runs on the upstreams alone.
+      if (builtinOffered)
+        if (_models.isEmpty)
+          // Its models not known (it is not logged in, or no session has
+          // started on it yet): picking this starts one, which lists them.
+          KernelOption(
+            'default',
+            'Default',
+            Icons.bolt_rounded,
+            '',
+            group: _builtinGroup,
+            iconBuilder: _modelIcon(builtinProviderId, 'default'),
+          )
+        else
+          for (final MapEntry(key: id, value: variants) in _models.entries)
+            KernelOption(
+              id,
+              // "Default (recommended)": the recommending goes without
+              // saying.
+              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              Icons.bolt_rounded,
+              variants.first.description,
+              group: _builtinGroup,
+              iconBuilder: _modelIcon(builtinProviderId, id),
+            ),
+      for (final provider in providers)
+        for (final info in provider.enabledModels)
+          KernelOption(
+            modelRef(provider.id, info.id),
+            provider.labelOf(info),
+            Icons.hub_outlined,
+            [
+              info.id,
+              if (info.contextWindow case final tokens?) formatTokens(tokens),
+            ].join(' · '),
+            group: KernelOptionGroup(
+              provider.id,
+              provider.name,
+              warning: _providers.error(provider.id),
+              iconBuilder: _providerIcon(provider.id),
+            ),
+            iconBuilder: _modelIcon(provider.id, info.id),
+          ),
+      ..._pluginModelOptions(),
+    ];
+    _modelOptionsDirty = false;
+    _modelOptionsBuiltinOffered = builtinOffered;
+    _modelOptionsManager = manager;
+    _modelOptionsPicked = picked;
+    _modelOptionsCatalogModels = catalogModels;
+    if (!listEquals(fresh, _modelOptionsCache)) _modelOptionsCache = fresh;
+    return _modelOptionsCache;
+  }
+
   @override
   late final KernelChoiceSource model = _Choice(
-    options: () {
-      final providers = _providers.enabled;
-      return [
-        // Shown unless turned off in Settings → Models; never on BaoCode's
-        // own core, which runs on the upstreams alone.
-        if (_builtinOffered)
-          if (_models.isEmpty)
-            // Its models not known (it is not logged in, or no session has
-            // started on it yet): picking this starts one, which lists them.
-            KernelOption(
-              'default',
-              'Default',
-              Icons.bolt_rounded,
-              '',
-              group: _builtinGroup,
-              iconBuilder: _modelIcon(builtinProviderId, 'default'),
-            )
-          else
-            for (final MapEntry(key: id, value: variants) in _models.entries)
-              KernelOption(
-                id,
-                // "Default (recommended)": the recommending goes without
-                // saying.
-                variants.first.label.replaceFirst(
-                  RegExp(r'\s*\(recommended\)$', caseSensitive: false),
-                  '',
-                ),
-                Icons.bolt_rounded,
-                variants.first.description,
-                group: _builtinGroup,
-                iconBuilder: _modelIcon(builtinProviderId, id),
-              ),
-        for (final provider in providers)
-          for (final info in provider.enabledModels)
-            KernelOption(
-              modelRef(provider.id, info.id),
-              provider.labelOf(info),
-              Icons.hub_outlined,
-              [
-                info.id,
-                if (info.contextWindow case final tokens?) formatTokens(tokens),
-              ].join(' · '),
-              group: KernelOptionGroup(
-                provider.id,
-                provider.name,
-                warning: _providers.error(provider.id),
-                iconBuilder: _providerIcon(provider.id),
-              ),
-              iconBuilder: _modelIcon(provider.id, info.id),
-            ),
-        ..._pluginModelOptions(),
-      ];
-    },
+    options: _modelOptions,
     selected: () {
       if (_custom != null || _plugin != null) return _model;
       // BaoCode's own core with no upstream: none to run on.
@@ -4775,6 +4833,22 @@ class ClaudeCodeKernel
     // Over the one answering in its place: switched back to.
     reselects: () => _fallback != null,
   );
+
+  /// [model]'s icon as a plugin lists it; else its maker's logo, as its
+  /// name says ([ModelBrand], as the upstreams' models have); else the
+  /// plugin's own ([fallback]), not a generic glyph.
+  static Widget Function(double, Color)? _pluginModelIcon(
+    KernelOption model, {
+    Widget Function(double, Color)? fallback,
+  }) {
+    if (model.iconBuilder case final own?) return own;
+    final brand =
+        ModelBrand.ofModel(model.id) ?? ModelBrand.ofModel(model.label);
+    if (brand != null) {
+      return (size, color) => BrandLogo(brand, size: size, color: color);
+    }
+    return fallback;
+  }
 
   List<KernelOption> _pluginModelOptions() {
     final manager = KernelPluginManager.current;
@@ -4792,7 +4866,7 @@ class ClaudeCodeKernel
         plugin.manifest.label,
         iconBuilder: iconBuilder,
       );
-      final cached = manager.cachedModelsOf(plugin.id, host: _remoteHost);
+      final cached = manager.cachedModelsOf(plugin.id);
       var sawSelected = false;
       if (cached.isEmpty) {
         final ref = pluginModelRef(plugin.id);
@@ -4824,7 +4898,7 @@ class ClaudeCodeKernel
               m.icon,
               m.description,
               caution: m.caution,
-              iconBuilder: m.iconBuilder,
+              iconBuilder: _pluginModelIcon(m, fallback: iconBuilder),
               group: group,
             ),
           );
@@ -5031,9 +5105,14 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission].
+  /// about otherwise is approved in [_permission]. Local plugins keep that
+  /// mapping for the same reason, while remote-workspace plugins receive the
+  /// real `bypassPermissions` mode so their remote MCP server tracks it.
   String get _cliApproval =>
-      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
+      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
+          _approval == 'bypassPermissions'
+      ? 'acceptEdits'
+      : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -5084,7 +5163,10 @@ class ClaudeCodeKernel
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
-          mode == _cliApproval || (_onPlugin && mode == 'default');
+          mode == _cliApproval ||
+          (_onPlugin &&
+              (mode == 'default' ||
+                  (_approval == 'bypassPermissions' && mode == 'acceptEdits')));
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();
@@ -5286,6 +5368,7 @@ class ClaudeCodeKernel
   @override
   void emitInfoChanged() {
     _commandCache = null;
+    _modelOptionsDirty = true;
     super.emitInfoChanged();
   }
 }
@@ -5413,7 +5496,7 @@ class _Choice implements KernelChoiceSource {
   @override
   List<KernelOption> get options {
     final fresh = _options();
-    if (!listEquals(fresh, _cache)) _cache = fresh;
+    if (!identical(fresh, _cache) && !listEquals(fresh, _cache)) _cache = fresh;
     return _cache;
   }
 
