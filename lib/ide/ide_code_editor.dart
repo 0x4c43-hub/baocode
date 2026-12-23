@@ -311,6 +311,7 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
   void _letGo(IdeCodeEditor old) {
     final highlight = _highlight;
     _highlight = null;
+    old.controller.commentsAt = null;
     highlight?.removeListener(_highlighted);
     if (old.highlights == null) {
       highlight?.dispose();
@@ -321,6 +322,7 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
 
   void _show(TextMateDocument? highlight) {
     _highlight = highlight?..addListener(_highlighted);
+    widget.controller.commentsAt = highlight?.commentsAt;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _viewChanged();
       _highlightAgent();
