@@ -53,6 +53,9 @@ export interface AgyStatusState {
   isRemote?: boolean;
   hostName?: string | null;
   binaryPathOverride?: string | null;
+  authMode?: "oauth" | "apiKey";
+  apiKeyConfigured?: boolean;
+  apiBaseUrl?: string | null;
   now?: Date;
 }
 
@@ -60,9 +63,10 @@ function t(en: string, zh: string, vi: string): Record<string, string> {
   return { en, zh, vi };
 }
 
-function capitalize(word: string): string {
-  if (!word) return word;
-  return word[0]!.toUpperCase() + word.slice(1);
+function formatEffortLabel(effort: string): string {
+  if (!effort) return effort;
+  if (effort.toLowerCase() === "xhigh") return "XHigh";
+  return effort[0]!.toUpperCase() + effort.slice(1);
 }
 
 /** Converts Antigravity models into the Wire Protocol v2 `ModelListResult`. */
@@ -77,7 +81,7 @@ export function toModelListResult(
     if (model.efforts.length > 0) {
       effortsByModel[model.id] = model.efforts.map((effort) => ({
         id: effort,
-        label: capitalize(effort),
+        label: formatEffortLabel(effort),
       }));
     }
   }
@@ -142,6 +146,11 @@ function resolveSetupStage(state: AgyStatusState): AgySetupStage {
   if (state.checked === false) return "checking";
   if (state.error && state.version === null) return "error";
   if (state.version === null) return "needsInstall";
+  if (state.authMode === "apiKey") {
+    if (!state.apiKeyConfigured) return "needsSignIn";
+    if (state.error) return "error";
+    return "ready";
+  }
   if (state.signedIn === false) return "needsSignIn";
   if (state.signedIn === true) return "ready";
   if (state.error) return "error";
@@ -203,6 +212,13 @@ function buildSetupMessage(
         : t("Installing…", "正在安装…", "Đang cài đặt…");
     }
     case "needsSignIn":
+      if (state.authMode === "apiKey") {
+        return t(
+          "Configure your Gemini API Key below to use API Key / custom gateway mode.",
+          "请在下方配置 Gemini API Key 以使用 API Key / 自定义网关模式。",
+          "Hãy cấu hình Gemini API Key bên dưới để dùng chế độ API Key / cổng tùy chỉnh.",
+        );
+      }
       return host
         ? t(
             `Antigravity CLI on ${host} is not signed in. Sign in with Google in your browser to continue.`,
@@ -397,7 +413,90 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
   const cards: PluginStatusCard[] = [cliCard];
 
   // --- Account & Models Card (when installed) ---
-  if (version !== null) {
+  if (version !== null && state.authMode === "apiKey") {
+    const keyConfigured = Boolean(state.apiKeyConfigured);
+    const baseUrl = state.apiBaseUrl?.trim() || null;
+    const apiKeyBadge: PluginStatusBadge = state.refreshingModels
+      ? {
+          label: t("Refreshing", "刷新中", "Đang làm mới"),
+          tone: "neutral",
+        }
+      : keyConfigured
+        ? {
+            label: t("Configured", "已配置", "Đã cấu hình"),
+            tone: "success",
+          }
+        : {
+            label: t("API Key required", "未配置密钥", "Cần API Key"),
+            tone: "warning",
+          };
+
+    const apiKeyRows: PluginStatusRow[] = [
+      {
+        label: "API Key",
+        value: keyConfigured
+          ? t("Configured", "已配置", "Đã cấu hình")
+          : t("Not set", "未设置", "Chưa thiết lập"),
+      },
+      {
+        label: t("Gateway", "网关地址", "Cổng API"),
+        value:
+          baseUrl ??
+          t(
+            "Google Official (Default)",
+            "Google 官方（默认）",
+            "Chính thức Google (Mặc định)",
+          ),
+        monospace: baseUrl !== null,
+      },
+      {
+        label: t("Models", "模型", "Mô hình"),
+        value: state.refreshingModels
+          ? t("Refreshing…", "正在刷新…", "Đang làm mới…")
+          : keyConfigured
+            ? t(
+                `${modelsCount} available`,
+                `${modelsCount} 个可用`,
+                `${modelsCount} khả dụng`,
+              )
+            : "0",
+      },
+    ];
+
+    cards.push({
+      id: "account",
+      title: t(
+        "Gemini API Key",
+        "Gemini API Key 认证",
+        "Xác thực Gemini API Key",
+      ),
+      subtitle: t(
+        "Authenticating via Gemini API Key. Saved Google accounts remain intact; ACP mode supports built-in Gemini models.",
+        "当前使用 Gemini API Key / 自定义网关认证，不影响已保存的 Google 账号；ACP 模式支持内置 Gemini 系列模型。",
+        "Đang xác thực bằng Gemini API Key. Tài khoản Google đã lưu không bị ảnh hưởng; chế độ ACP hỗ trợ các mô hình Gemini tích hợp.",
+      ),
+      badge: apiKeyBadge,
+      rows: apiKeyRows,
+      ...(state.error?.trim()
+        ? {
+            banner: {
+              tone: "error" as const,
+              message: state.error.trim(),
+            },
+          }
+        : {}),
+      actions: [
+        {
+          id: "refreshModels",
+          label: t("Refresh models", "刷新模型", "Làm mới mô hình"),
+          icon: "refresh",
+          style: keyConfigured ? "default" : "primary",
+          disabled: busy || !keyConfigured || Boolean(state.refreshingModels),
+          busyLabel: t("Refreshing…", "正在刷新…", "Đang làm mới…"),
+        },
+      ],
+    });
+  } else if (version !== null) {
     let accountBadge: PluginStatusBadge;
     let accountValue: LocalizedText;
     if (state.signingIn) {
@@ -487,9 +586,9 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
           style: "danger",
           disabled: busy,
           confirm: t(
-            "Sign out of Antigravity? This also signs out the Antigravity CLI in your terminal.",
-            "确定退出 Antigravity 登录吗？终端里的 Antigravity CLI 也会同步退出。",
-            "Đăng xuất khỏi Antigravity? Thao tác này cũng đăng xuất Antigravity CLI trong terminal.",
+            "Sign out of Antigravity? Your terminal Antigravity CLI login will not be affected.",
+            "确定退出 Antigravity 登录吗？不会影响终端里的 Antigravity CLI 登录状态。",
+            "Đăng xuất khỏi Antigravity? Phiên đăng nhập Antigravity CLI trong terminal không bị ảnh hưởng.",
           ),
         },
       );
@@ -526,9 +625,9 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       id: "account",
       title: t("Google Account", "Google 账号", "Tài khoản Google"),
       subtitle: t(
-        "Signing in opens the browser. The sign-in is shared with Antigravity CLI in your terminal.",
-        "登录会打开浏览器。登录状态与终端里的 Antigravity CLI 共用。",
-        "Đăng nhập sẽ mở trình duyệt. Phiên đăng nhập được dùng chung với Antigravity CLI trong terminal.",
+        "Signing in opens the browser. Credentials are stored isolated from your terminal Antigravity CLI.",
+        "登录会打开浏览器。凭据独立保存，与终端里的 Antigravity CLI 互不影响。",
+        "Đăng nhập sẽ mở trình duyệt. Thông tin đăng nhập được lưu riêng, tách biệt với Antigravity CLI trong terminal.",
       ),
       badge: accountBadge,
       rows: accountRows,

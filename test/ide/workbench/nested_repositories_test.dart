@@ -111,7 +111,7 @@ void main() {
     final own = FakeGit(testRoot)..status = '## main\x00 M README.md\x00';
     final app = FakeGit(inRoot('app'))
       ..status = '## dev\x00 M main.dart\x00?? new.dart\x00';
-    final workspace = await pumpWorkbench(
+    await pumpWorkbench(
       tester,
       const {'README.md': '', 'app/main.dart': '', 'app/new.dart': ''},
       git: own.repository(),
@@ -124,27 +124,21 @@ void main() {
 
     await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
     await tester.pumpAndSettle();
-    // The folder's own repository under its header in the local changes
-    // (#1316): its branch after its name, and its changes; the nested one
-    // is picked in the log's repository menu.
+    // The log shows the selected repository alone; other repositories are
+    // available in its dropdown, not simultaneously in the changes tree.
     expect(find.text('Repositories'), findsNothing);
     expect(find.text('README.md'), findsWidgets);
     expect(find.text('new.dart'), findsNothing);
     expect(_statusBar('dev'), findsNothing);
     expect(_statusBar('main'), findsOneWidget);
-
-    // Picked, the nested repository is the one shown (the status bar's
-    // branch).
-    workspace.selectRepository(
-      workspace.repositories
-          .firstWhere((entry) => entry.$2.service.root == inRoot('app'))
-          .$2,
-    );
+    await tester.tap(find.byTooltip('Repository'));
     await tester.pumpAndSettle();
-    expect(_statusBar('dev'), findsOneWidget);
+    await tester.tap(find.textContaining(RegExp(r'^app(\s+\(2\))?$')));
+    await tester.pumpAndSettle();
+    final appHeader = find.byKey(ValueKey('r:${inRoot('app')}')).first;
     expect(
       find.descendant(
-        of: find.byKey(ValueKey('r:${inRoot('app')}')),
+        of: appHeader,
         matching: find.textContaining(
           RegExp(r'^app\s+dev$'),
           findRichText: true,
@@ -152,7 +146,9 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text('README.md'), findsNothing);
     expect(find.text('new.dart'), findsOneWidget);
+    expect(_statusBar('dev'), findsOneWidget);
   });
 }
 

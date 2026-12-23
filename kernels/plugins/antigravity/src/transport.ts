@@ -32,6 +32,7 @@ import type {
   AuxiliaryPromptParams,
   CredentialSyncResult,
   ForeignBrief,
+  ForeignBriefCommand,
   KernelHostContext,
   KernelSession,
   KernelSessionContext,
@@ -204,7 +205,7 @@ const DEFAULT_BUILTIN_COMMANDS: ReadonlyArray<Record<string, unknown>> = [
 ];
 
 const SLASH_COMMAND_PATTERN =
-  /^\/([A-Za-z0-9][A-Za-z0-9:_-]*)(?:\s+([\s\S]*))?$/;
+  /^\/([A-Za-z0-9_][A-Za-z0-9_:.\-]*)(?:\s+([\s\S]*))?$/;
 
 const BRAIN_ARTIFACT_PATTERN =
   /[/\\]antigravity-cli[/\\]brain[/\\]([^/\\]+)[/\\](.+)$/;
@@ -1312,6 +1313,67 @@ function diffForeignBriefNotes(
   return lines.join("\n");
 }
 
+function stripFrontmatter(raw: string): string {
+  const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const match =
+    /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text);
+  return match ? text.slice(match[0].length) : text;
+}
+
+function splitSlashArguments(text: string): string[] {
+  const out: string[] = [];
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  for (const match of text.matchAll(pattern)) {
+    out.push(match[1] ?? match[2] ?? match[3]!);
+  }
+  return out;
+}
+
+function expandBriefCommand(
+  command: ForeignBriefCommand,
+  args: string,
+  sessionId = "",
+  allowLocalRead = true,
+): string {
+  const trimmedArgs = args.trim();
+  const baseDir = dirname(command.path);
+  let raw: string | null = null;
+  try {
+    raw = allowLocalRead ? readFileSync(command.path, "utf-8") : null;
+  } catch {
+    raw = null;
+  }
+  if (raw === null) {
+    return trimmedArgs.length > 0
+      ? `Follow the instructions in ${command.path} for /${command.name}.\n\nARGUMENTS: ${trimmedArgs}`
+      : `Follow the instructions in ${command.path} for /${command.name}.`;
+  }
+  let body = stripFrontmatter(raw);
+  if (command.pluginRoot) {
+    body = body.replaceAll("${CLAUDE_PLUGIN_ROOT}", command.pluginRoot);
+  }
+  body = body
+    .replaceAll("${CLAUDE_SKILL_DIR}", baseDir)
+    .replaceAll("${CLAUDE_SESSION_ID}", sessionId);
+  const words = splitSlashArguments(trimmedArgs);
+  const hadPlaceholder = body.includes("$ARGUMENTS") || /\$\d/.test(body);
+  body = body.replace(/\$ARGUMENTS\[(\d+)\]/g, (_, rawIdx: string) => {
+    const i = Number.parseInt(rawIdx, 10);
+    return i < words.length ? words[i]! : "";
+  });
+  body = body.replaceAll("$ARGUMENTS", trimmedArgs);
+  body = body.replace(/\$(\d+)/g, (_, rawIdx: string) => {
+    const i = Number.parseInt(rawIdx, 10) - 1;
+    return i >= 0 && i < words.length ? words[i]! : "";
+  });
+  if (!hadPlaceholder && trimmedArgs.length > 0) {
+    body = `${body}\n\nARGUMENTS: ${trimmedArgs}`;
+  }
+  return command.isSkill !== false
+    ? `Base directory for this skill: ${baseDir}\n\n${body}`
+    : body;
+}
+
 // --- Internal state classes --------------------------------------------------
 
 interface ActiveTurn {
@@ -1779,7 +1841,16 @@ export class AgyTransport implements KernelSession {
   write(message: Record<string, unknown>): void {
     if (this.closed) return;
     if (isRecord(message._brief)) {
+      const beforeCommands = JSON.stringify(this.commandList);
       this.currentBrief = message._brief as unknown as ExtendedForeignBrief;
+      const afterCommands = this.commandList;
+      if (JSON.stringify(afterCommands) !== beforeCommands) {
+        this.emitStream({
+          type: "system",
+          subtype: "commands_changed",
+          commands: afterCommands,
+        });
+      }
     }
     switch (message.type) {
       case "control_request": {
@@ -2290,7 +2361,7 @@ export class AgyTransport implements KernelSession {
       "session/prompt",
       {
         sessionId: session,
-        prompt: AgyTransport.acpPrompt(content),
+        prompt: this.buildAcpPrompt(content),
       },
       { timeoutMs: 0 },
     );
@@ -2520,7 +2591,7 @@ export class AgyTransport implements KernelSession {
         "session/prompt",
         {
           sessionId: session,
-          prompt: AgyTransport.acpPrompt(content, handoff),
+          prompt: this.buildAcpPrompt(content, handoff),
         },
         { timeoutMs: 0 },
       );
@@ -2722,8 +2793,9 @@ export class AgyTransport implements KernelSession {
   static acpPrompt(
     content: ReadonlyArray<Record<string, unknown>>,
     handoff?: string | null,
+    skipSlash = false,
   ): Record<string, unknown>[] {
-    const slash = AgyTransport.slashCommandIn(content);
+    const slash = skipSlash ? null : AgyTransport.slashCommandIn(content);
     if (!slash) {
       const out: Record<string, unknown>[] = [];
       if (handoff) out.push({ type: "text", text: handoff });
@@ -4825,6 +4897,53 @@ export class AgyTransport implements KernelSession {
     if (thought !== null) turn.thought += thought;
   }
 
+  private builtinCommandNames(): Set<string> {
+    const base =
+      this.commands.length > 0
+        ? this.commands
+        : AgyTransport.cachedCommands.length > 0
+          ? AgyTransport.cachedCommands
+          : DEFAULT_BUILTIN_COMMANDS;
+    const names = new Set<string>();
+    for (const command of base) {
+      const rawName = String(command.name ?? "").trim();
+      const name = (rawName.startsWith("/") ? rawName.slice(1) : rawName).toLowerCase();
+      if (name) names.add(name);
+    }
+    return names;
+  }
+
+  private resolveBriefCommand(name: string): ForeignBriefCommand | null {
+    if (this.ownPrompt) return null;
+    if (this.builtinCommandNames().has(name)) return null;
+    const brief = this.currentBrief ?? this.toldBrief;
+    if (!brief || !Array.isArray(brief.commands)) return null;
+    for (const command of brief.commands) {
+      if (command.name.trim().toLowerCase() === name) return command;
+    }
+    return null;
+  }
+
+  private buildAcpPrompt(content: ReadonlyArray<Record<string, unknown>>, handoff?: string | null) {
+    const expanded = this.expandSlashContent(content);
+    return AgyTransport.acpPrompt(expanded, handoff, expanded !== content);
+  }
+
+  private expandSlashContent(
+    content: ReadonlyArray<Record<string, unknown>>,
+  ): ReadonlyArray<Record<string, unknown>> {
+    const slash = AgyTransport.slashCommandIn(content);
+    if (!slash) return content;
+    const command = this.resolveBriefCommand(slash.name);
+    if (!command) return content;
+    const allowLocalRead =
+      !this.disablesBuiltinTools || !this.hostMcpServers.some((s) => s.name === "remote");
+    const expanded = expandBriefCommand(command, slash.args, this.sessionId, allowLocalRead);
+    return content.map((block, i) =>
+      i === slash.index ? { ...block, text: expanded } : block,
+    );
+  }
+
   private get commandList(): Record<string, unknown>[] {
     const base =
       this.commands.length > 0
@@ -4850,20 +4969,34 @@ export class AgyTransport implements KernelSession {
         argumentHint: hint,
       });
     }
-    const brief = this.toldBrief ?? this.currentBrief;
+    const brief = this.currentBrief ?? this.toldBrief;
     if (brief && !this.ownPrompt) {
-      for (const skill of brief.skills ?? []) {
-        const name = skill.name.trim();
-        if (!name || seen.has(name)) continue;
-        seen.add(name);
-        out.push({
-          name,
-          description:
-            trimmedString(skill.description) ??
-            AgyTransport.skillDescription(skill.name, skill.text),
-          builtin: false,
-          argumentHint: "",
-        });
+      if (Array.isArray(brief.commands)) {
+        for (const command of brief.commands) {
+          const name = command.name.trim();
+          if (!name || seen.has(name)) continue;
+          seen.add(name);
+          out.push({
+            name,
+            description: trimmedString(command.description) ?? "",
+            builtin: false,
+            argumentHint: trimmedString(command.argumentHint) ?? "",
+          });
+        }
+      } else {
+        for (const skill of brief.skills ?? []) {
+          const name = skill.name.trim();
+          if (!name || seen.has(name)) continue;
+          seen.add(name);
+          out.push({
+            name,
+            description:
+              trimmedString(skill.description) ??
+              AgyTransport.skillDescription(skill.name, skill.text),
+            builtin: false,
+            argumentHint: "",
+          });
+        }
       }
     }
     return out;

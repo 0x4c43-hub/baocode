@@ -199,9 +199,8 @@ class ClaudeCodeKernel
       settings[KernelChoiceKind.model.name],
     );
     _effort = settings[KernelChoiceKind.effort.name];
-    _window = switch (parseTokens(
-      settings[KernelChoiceKind.context.name] ?? '',
-    )) {
+    final rawContext = settings[KernelChoiceKind.context.name];
+    _window = switch (parseTokens(rawContext ?? '')) {
       final tokens? when tokens > 0 => tokens,
       _ => null,
     };
@@ -215,21 +214,36 @@ class ClaudeCodeKernel
             key.substring(efforts.length);
         _pickedEfforts[target] = value;
       } else if (key.startsWith(contexts)) {
-        if (parseTokens(value) case final tokens? when tokens > 0) {
-          final target =
-              _providers.remapLegacyModelRef(key.substring(contexts.length)) ??
-              key.substring(contexts.length);
+        final target =
+            _providers.remapLegacyModelRef(key.substring(contexts.length)) ??
+            key.substring(contexts.length);
+        if (parsePluginModelRef(target) != null) {
+          if (value.isNotEmpty) _pickedPluginContexts[target] = value;
+        } else if (parseTokens(value) case final tokens? when tokens > 0) {
           _pickedWindows[target] = tokens;
         }
       } else if (key.startsWith(speeds)) {
         final target =
             _providers.remapLegacyModelRef(key.substring(speeds.length)) ??
             key.substring(speeds.length);
-        _pickedFast[target] = value == 'fast';
+        if (parsePluginModelRef(target) != null) {
+          if (value.isNotEmpty) _pickedPluginFast[target] = value;
+        } else {
+          _pickedFast[target] = value == 'fast';
+        }
       }
     }
-    if (_model case final model? when !_pickedFast.containsKey(model)) {
-      _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
+    if (_model case final model?) {
+      if (parsePluginModelRef(model) != null) {
+        if (!_pickedPluginFast.containsKey(model)) {
+          if (settings[KernelChoiceKind.fast.name] case final value?
+              when value.isNotEmpty) {
+            _pickedPluginFast[model] = value;
+          }
+        }
+      } else if (!_pickedFast.containsKey(model)) {
+        _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
+      }
     }
     if ((_context.resume, _model) case (null, final model?)) {
       if (_pickedWindows[_baseOf(model)] case final window?) {
@@ -246,6 +260,12 @@ class ClaudeCodeKernel
     )) {
       if (_providers.resolve(model) != null) {
         _pickedWindows[model] = window;
+      }
+    }
+    if ((_context.resume, _model, rawContext)
+        case (_?, final model?, final value?) when value.isNotEmpty) {
+      if (parsePluginModelRef(model) != null) {
+        _pickedPluginContexts[model] = value;
       }
     }
     Future<ClaudeHistoryPage> wholePage(
@@ -763,7 +783,9 @@ class ClaudeCodeKernel
   /// Each model's last choices, restored when switching back to it.
   final Map<String, String> _pickedEfforts = {};
   final Map<String, int> _pickedWindows = {};
+  final Map<String, String> _pickedPluginContexts = {};
   final Map<String, bool> _pickedFast = {};
+  final Map<String, String> _pickedPluginFast = {};
 
   /// The [_window] the process was started with: the CLI takes it only
   /// at start, so another is taken up by a restart (see [_applyWindow]).
@@ -890,7 +912,7 @@ class ClaudeCodeKernel
         provider: _providerKey,
         model: modelId == pluginDefaultModelId ? null : modelId,
         effort: _pluginEffortFor(record.id, modelId),
-        window: null,
+        window: _pluginAutocompactFor(record.id, modelId),
       );
     }
     final custom = _custom;
@@ -921,6 +943,17 @@ class ClaudeCodeKernel
     await _stopped;
     _setHealth(const KernelHealth(KernelHealthStatus.starting));
     try {
+      final pluginManager = KernelPluginManager.current;
+      if (pluginManager != null && !pluginManager.initialized) {
+        final picked = _providers.remapLegacyModelRef(_pickedModel);
+        final wantsPlugin =
+            parsePluginModelRef(picked) != null ||
+            (!_builtinOffered && _firstModel == null && _pickedModel == null);
+        if (wantsPlugin) {
+          await pluginManager.ready;
+          if (_disposed) return;
+        }
+      }
       // On a provider of the user's: its model as it is asked for, the
       // environment that points Claude Code at it, and compaction within
       // the model's window.
@@ -974,11 +1007,16 @@ class ClaudeCodeKernel
                   (direct && (custom == null || _cliEfforts.contains(effort)))
               ? effort
               : null,
+          fast: plugin != null
+              ? _pluginLaunchFastFor(plugin.record.id, plugin.modelId)
+              : null,
           thinking:
               plugin == null && custom != null && direct && effort == 'none'
               ? false
               : null,
-          autocompact: plugin != null ? null : _autocompact,
+          autocompact: plugin != null
+              ? _pluginAutocompactFor(plugin.record.id, plugin.modelId)
+              : _autocompact,
           switches: _appliedSwitches,
           attribution: CommitAttribution.current(),
           env: plugin != null ? null : env,
@@ -4179,9 +4217,18 @@ class ClaudeCodeKernel
   /// plugins until the plugin reports the model's real window), so the
   /// context reads the same before the first message as after it.
   @override
-  int get contextWindow => _contextReported && _launchedWindow == _autocompact
-      ? _contextWindow
-      : _autocompact ?? (_onPlugin ? 0 : 200000);
+  int get contextWindow {
+    if (_onPlugin) {
+      if (_contextReported) return _contextWindow;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginAutocompactFor(record.id, modelId) ?? 0;
+      }
+      return 0;
+    }
+    return _contextReported && _launchedWindow == _autocompact
+        ? _contextWindow
+        : _autocompact ?? 200000;
+  }
 
   /// Resolves `_model` to its `[1m]` CLI value when only long-context variants
   /// exist in the catalog, avoiding a bare-ID launch that causes the CLI to
@@ -4438,6 +4485,63 @@ class ClaudeCodeKernel
     return null;
   }
 
+  List<KernelOption> _pluginContextOptions(String pluginId, String modelId) {
+    final contexts = KernelPluginManager.current?.cachedContextsOf(pluginId);
+    if (contexts == null || contexts.isEmpty) return const [];
+    return contexts[modelId] ?? contexts['*'] ?? const [];
+  }
+
+  String? _pluginContextFor(String pluginId, String modelId) {
+    final options = _pluginContextOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final picked = _pickedPluginContexts[pluginModelRef(pluginId, modelId)];
+    if (picked != null && options.any((o) => o.id == picked)) return picked;
+    return options.first.id;
+  }
+
+  int? _pluginAutocompactFor(String pluginId, String modelId) {
+    final plugin = KernelPluginManager.current?.installedById(pluginId);
+    final supportsContext =
+        plugin?.manifest.capabilities.contains(KernelCapability.contextSize) ??
+        false;
+    final selected =
+        _pluginContextFor(pluginId, modelId) ??
+        (supportsContext
+            ? _pickedPluginContexts[pluginModelRef(pluginId, modelId)]
+            : null);
+    if (selected == null) return null;
+    final tokens = parseTokens(selected);
+    return tokens != null && tokens > 0 ? tokens : null;
+  }
+
+  List<KernelOption> _pluginFastOptions(String pluginId, String modelId) {
+    final fast = KernelPluginManager.current?.cachedFastOf(pluginId);
+    if (fast == null || fast.isEmpty) return const [];
+    if (fast.containsKey(modelId)) return fast[modelId]!;
+    return fast['*'] ?? const [];
+  }
+
+  String? _pluginFastFor(String pluginId, String modelId) {
+    final options = _pluginFastOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final picked = _pickedPluginFast[pluginModelRef(pluginId, modelId)];
+    if (picked == null) return 'standard';
+    return options.any((o) => o.id == picked) ? picked : 'standard';
+  }
+
+  /// Initial `fast` value forwarded to a plugin launch: preserves explicit
+  /// user picks (including `'standard'`), drops stale option ids no longer
+  /// offered by the model, and stays `null` when never set so older plugin
+  /// CLIs are not sent unnecessary tier overrides.
+  String? _pluginLaunchFastFor(String pluginId, String modelId) {
+    final picked = _pickedPluginFast[pluginModelRef(pluginId, modelId)];
+    if (picked == null) return null;
+    if (picked == 'standard') return 'standard';
+    final options = _pluginFastOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    return options.any((o) => o.id == picked) ? picked : null;
+  }
+
   /// The provider and model of the user's [_model] picks, if it is one.
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
@@ -4559,8 +4663,23 @@ class ClaudeCodeKernel
         targetPlugin.record.id,
         targetPlugin.modelId,
       );
+      final nextContext = _pluginContextFor(
+        targetPlugin.record.id,
+        targetPlugin.modelId,
+      );
+      final nextFast =
+          _pluginLaunchFastFor(targetPlugin.record.id, targetPlugin.modelId) ??
+          (_pickedPluginFast.isNotEmpty
+              ? (_pluginFastFor(targetPlugin.record.id, targetPlugin.modelId) ??
+                    'standard')
+              : null);
       _model = id;
       if (sameProvider) {
+        final flagSettings = <String, Object?>{
+          'effortLevel': ?nextEffort,
+          'contextSize': ?nextContext,
+          'fast': ?nextFast,
+        };
         _change([
           (
             'set_model',
@@ -4570,13 +4689,8 @@ class ClaudeCodeKernel
                   : targetPlugin.modelId,
             },
           ),
-          if (nextEffort != null)
-            (
-              'apply_flag_settings',
-              {
-                'settings': {'effortLevel': nextEffort},
-              },
-            ),
+          if (flagSettings.isNotEmpty)
+            ('apply_flag_settings', {'settings': flagSettings}),
         ]);
         _syncContextWindow();
         return;
@@ -4932,6 +5046,9 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting contextSize = _ModelSetting(
     optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextOptions(ref.pluginId, ref.modelId);
+      }
       // A provider's model: what it offers, by the number of tokens.
       if (_providers.resolve(model) case (_, final info)) {
         return [
@@ -4953,7 +5070,9 @@ class ClaudeCodeKernel
       ];
     },
     selected: () {
-      if (_onPlugin) return null;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginContextFor(record.id, modelId);
+      }
       if (_custom case (_, final info)) {
         return '${_windowFor(info)}';
       }
@@ -4967,8 +5086,10 @@ class ClaudeCodeKernel
           ?.key;
     },
     selectedFor: (model) {
-      if (parsePluginModelRef(model) != null) return null;
       if (model == this.model.selected) return contextSize.selected;
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextFor(ref.pluginId, ref.modelId);
+      }
       if (_providers.resolve(model) case (_, final info)) {
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
@@ -4980,7 +5101,36 @@ class ClaudeCodeKernel
           ?.key;
     },
     select: (model, id) {
-      if (parsePluginModelRef(model) != null) return;
+      if (parsePluginModelRef(model) case final ref?) {
+        final switching = model != this.model.selected;
+        if (switching) _keepModelSettings();
+        _pickedPluginContexts[model] = id;
+        if (model != _model ||
+            (_running && _providerKeyOf(model) != _launchedProvider)) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        final tokens = _pluginAutocompactFor(ref.pluginId, ref.modelId);
+        if (tokens != null) {
+          _contextWindow = tokens;
+        } else {
+          _contextReported = false;
+        }
+        if (_running) {
+          _change([
+            (
+              'apply_flag_settings',
+              {
+                'settings': {'contextSize': id},
+              },
+            ),
+          ]);
+        } else {
+          emitInfoChanged();
+        }
+        _syncContextWindow();
+        return;
+      }
       final switching = model != this.model.selected;
       if (switching) _keepModelSettings();
       if (_providers.resolve(model) != null) {
@@ -5330,16 +5480,59 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting fast = _ModelSetting(
     toggle: true,
-    optionsFor: (model) => switch (_providers.resolve(model)) {
-      (final provider, final info)
-          when provider.protocolOf(info) == ProviderProtocol.openaiResponses ||
-              provider.protocolOf(info) == ProviderProtocol.codex =>
-        const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
-      _ => const [],
+    optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginFastOptions(ref.pluginId, ref.modelId);
+      }
+      return switch (_providers.resolve(model)) {
+        (final provider, final info)
+            when provider.protocolOf(info) ==
+                    ProviderProtocol.openaiResponses ||
+                provider.protocolOf(info) == ProviderProtocol.codex =>
+          const [KernelOption('fast', 'Fast', Icons.bolt_rounded, '')],
+        _ => const [],
+      };
     },
-    selected: () => _pickedFast[_model] == true ? 'fast' : 'standard',
-    selectedFor: (model) => _pickedFast[model] == true ? 'fast' : 'standard',
+    selected: () {
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginFastFor(record.id, modelId);
+      }
+      return _pickedFast[_model] == true ? 'fast' : 'standard';
+    },
+    selectedFor: (model) {
+      if (model == this.model.selected) return fast.selected;
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginFastFor(ref.pluginId, ref.modelId);
+      }
+      return _pickedFast[model] == true ? 'fast' : 'standard';
+    },
     select: (model, id) {
+      if (parsePluginModelRef(model) case final ref?) {
+        final options = _pluginFastOptions(ref.pluginId, ref.modelId);
+        if (options.isEmpty || !options.any((o) => o.id == id)) return;
+        if (model != this.model.selected) _keepModelSettings();
+        final current = _pluginFastFor(ref.pluginId, ref.modelId);
+        final next = current == id ? 'standard' : id;
+        _pickedPluginFast[model] = next;
+        if (model != _model ||
+            (_running && _providerKeyOf(model) != _launchedProvider)) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        if (_running) {
+          _change([
+            (
+              'apply_flag_settings',
+              {
+                'settings': {'fast': next},
+              },
+            ),
+          ]);
+        } else {
+          emitInfoChanged();
+        }
+        return;
+      }
       if (id != 'fast' || fast.optionsFor(model).isEmpty) return;
       if (model != this.model.selected) _keepModelSettings();
       _pickedFast[model] = _pickedFast[model] != true;

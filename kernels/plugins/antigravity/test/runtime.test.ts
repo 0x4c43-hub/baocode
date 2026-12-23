@@ -261,7 +261,7 @@ describe("package.json manifest", () => {
       readFileSync(path.join(PLUGIN_DIR, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("@baocode/kernel-antigravity");
-    expect(pkg.version).toBe("0.1.0");
+    expect(pkg.version).toBe("0.1.1");
     expect(pkg.type).toBe("module");
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.main).toBe("./src/index.ts");
@@ -302,6 +302,7 @@ describe("package.json manifest", () => {
       "swarm",
       "subagents",
       "quota",
+      "accounts",
       "auxiliary",
       "remote",
       "auth",
@@ -646,7 +647,8 @@ describe("credentials", () => {
     const env = { HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
     expect(usesFileTokenStorage(env, false)).toBe(true);
-    expect(usesFileTokenStorage(env, true)).toBe(false);
+    expect(usesFileTokenStorage(env, true)).toBe(true);
+    expect(usesFileTokenStorage({ USERPROFILE: home, SSH_CONNECTION: "1" }, true)).toBe(false);
     expect(usesFileTokenStorage({ HOME: home, SSH_CONNECTION: "1" }, false)).toBe(true);
 
     // Fallback to jetski-standalone-oauth-token when primary is missing
@@ -754,14 +756,37 @@ describe("cli", () => {
     const out = [
       "gemini-3-flash-high\tGemini 3 Flash (High)",
       "gemini-3-flash-low\tGemini 3 Flash (Low)",
+      "gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "gemini-4-neon-medium\tGemini Neon (Medium)",
+      "gemini-4-neon-low\tGemini Neon (Low)",
+      "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
       "claude-sonnet-4\tClaude Sonnet 4",
       "solo-high\tSolo High",
+      "lone-xhigh\tLone XHigh",
     ].join("\n");
     const models = parseAgyModels(out);
     expect(models).toEqual([
       { id: "gemini-3-flash", label: "Gemini 3 Flash", efforts: ["low", "high"] },
+      {
+        id: "gemini-4-neon",
+        label: "Gemini Neon",
+        efforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "gemini-pro-orchestrator-neon",
+        label: "Orchestrator (Neon)",
+        efforts: [],
+      },
+      {
+        id: "gemini-pro-orchestrator",
+        label: "Orchestrator (Carbon)",
+        efforts: [],
+      },
       { id: "claude-sonnet-4", label: "Claude Sonnet 4", efforts: [] },
       { id: "solo-high", label: "Solo High", efforts: [] },
+      { id: "lone-xhigh", label: "Lone XHigh", efforts: [] },
     ]);
 
     expect(
@@ -782,11 +807,45 @@ describe("cli", () => {
     const raw = JSON.parse(readFileSync(cache.filePath, "utf8")) as Record<string, unknown>;
     expect(raw.version).toBe(1);
     expect(raw.account).toBe("last@example.com");
-    expect((raw.models as Array<Record<string, unknown>>)[1]).toEqual({
+    expect((raw.models as Array<Record<string, unknown>>)[4]).toEqual({
       id: "claude-sonnet-4",
       label: "Claude Sonnet 4",
     });
     expect(cache.readSync()).toEqual({ models, account: "last@example.com" });
+
+    // Legacy cache written before xhigh was collapsed should merge on read.
+    writeFileSync(
+      cache.filePath,
+      JSON.stringify({
+        version: 1,
+        models: [
+          {
+            id: "gemini-4-neon",
+            label: "Gemini Neon",
+            efforts: ["low", "medium", "high"],
+          },
+          { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+          { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+        ],
+        account: "last@example.com",
+      }),
+      "utf8",
+    );
+    expect(cache.readSync()).toEqual({
+      models: [
+        {
+          id: "gemini-4-neon",
+          label: "Gemini Neon",
+          efforts: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          id: "gemini-pro-orchestrator-neon",
+          label: "Orchestrator (Neon)",
+          efforts: [],
+        },
+      ],
+      account: "last@example.com",
+    });
     await cache.clear();
     expect(cache.readSync()).toBeNull();
   });
@@ -2041,12 +2100,42 @@ describe("status panel", () => {
     expect(snap.updatedAt).toBe(quota.fetchedAt.getTime());
 
     const list = toModelListResult(
-      [{ id: "m1", label: "M1", efforts: ["low", "high"] }],
+      [{ id: "m1", label: "M1", efforts: ["low", "high", "xhigh"] }],
       "alice@example.com",
     );
-    expect(list.effortsByModel?.m1?.map((e) => e.id)).toEqual(["low", "high"]);
+    expect(list.effortsByModel?.m1).toEqual([
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
 
     // Verify zero forbidden strings across all rendered panels & locales
+    const apiMissing = buildAgyStatusPanel({
+      version: "1.6.1",
+      checked: true,
+      authMode: "apiKey",
+      apiKeyConfigured: false,
+      apiBaseUrl: "https://gateway.example.com",
+    });
+    expect(apiMissing.setupStage).toBe("needsSignIn");
+    expect(apiMissing.cards.map((c) => c.id)).toEqual(["cli", "account"]);
+    expect(apiMissing.cards[1]!.actions?.map((a) => a.id)).toEqual(["refreshModels"]);
+    expect(apiMissing.cards[1]!.actions?.[0]?.disabled).toBe(true);
+
+    const apiReady = buildAgyStatusPanel({
+      version: "1.6.1",
+      checked: true,
+      authMode: "apiKey",
+      apiKeyConfigured: true,
+      apiBaseUrl: "https://gateway.example.com",
+      account: "API Key (gateway.example.com)",
+      modelsCount: 8,
+    });
+    expect(apiReady.setupStage).toBe("ready");
+    expect(apiReady.account).toBe("API Key (gateway.example.com)");
+    expect(apiReady.cards.map((c) => c.id)).toEqual(["cli", "account"]);
+    expect(apiReady.cards[1]!.actions?.[0]?.disabled).toBe(false);
+
     const panels = [
       buildAgyStatusPanel({ version: null, checked: false }),
       buildAgyStatusPanel({ version: null, checked: true, isRemote: true, hostName: "dev" }),
@@ -2054,6 +2143,8 @@ describe("status panel", () => {
       buildAgyStatusPanel({ version: "1.5.40", checked: true, signedIn: false }),
       buildAgyStatusPanel({ version: "1.5.40", checked: true, signingIn: true }),
       ready,
+      apiMissing,
+      apiReady,
       buildAgyStatusPanel({ version: null, checked: true, error: "offline" }),
     ];
     for (const panel of panels) {
@@ -2076,5 +2167,151 @@ describe("status panel", () => {
         }
       }
     }
+  });
+});
+
+describe("API Key / custom gateway mode", () => {
+  test("injects env, toggles settings.json safely, filters gateway models, skips quota, and preserves OAuth cache", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const fakeAgy = path.join(dir, "fake-agy");
+    writeExecutable(fakeAgy, "#!/bin/sh\necho 1.6.1\n");
+
+    const host = createMockHost({ dataDir, homeDir });
+    const settingsDir = path.join(dataDir, "antigravity", "home", "antigravity-cli");
+    mkdirSync(settingsDir, { recursive: true });
+    const settingsPath = path.join(settingsDir, "settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ trustedWorkspaces: ["/tmp"] }, null, 2));
+
+    // Seed an OAuth account cache on disk to prove API Key mode never overwrites it.
+    await new AgyAccountCache(path.join(dataDir, "antigravity")).write({
+      models: [{ id: "oauth-only-model", label: "OAuth Model", efforts: [] }],
+      account: "oauth-user@gmail.com",
+    });
+
+    host.ctx.config.authMode = "apiKey";
+    host.ctx.config.apiBaseUrl = "https://gateway.example.com///";
+    host.ctx.secrets.apiKey = "test-api-key-123";
+
+    let quotaCalled = 0;
+    let seenEnv: Record<string, string | undefined> = {};
+    const rt = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      runQuota: async () => {
+        quotaCalled++;
+        return { groups: [], fetchedAt: new Date() };
+      },
+      fetchGatewayModels: async ({ apiBaseUrl, apiKey }) => {
+        expect(apiBaseUrl).toBe("https://gateway.example.com");
+        expect(apiKey).toBe("test-api-key-123");
+        return ["gemini-4-neon", "claude-opus-4-6"];
+      },
+      runModels: async ({ environment }) => {
+        seenEnv = environment;
+        return {
+          models: [
+            { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "high", "xhigh"] },
+            { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro", efforts: ["low", "high"] },
+          ],
+          account: null,
+        };
+      },
+    });
+
+    // Env injection strips trailing slashes and sets both vars
+    const env = await rt.runEnvironment();
+    expect(env.GEMINI_API_KEY).toBe("test-api-key-123");
+    expect(env.GOOGLE_GEMINI_BASE_URL).toBe("https://gateway.example.com");
+
+    // Fetch models writes modelProvider: "gemini" while keeping existing keys, and intersects gateway catalog
+    const models = await rt.models({ refresh: true });
+    expect(seenEnv.GEMINI_API_KEY).toBe("test-api-key-123");
+    expect(seenEnv.GOOGLE_GEMINI_BASE_URL).toBe("https://gateway.example.com");
+    expect(models.map((m) => m.id)).toEqual(["gemini-4-neon"]);
+    expect(rt.signedInAccount).toBe("API Key (gateway.example.com)");
+
+    const writtenSettings = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    expect(writtenSettings.modelProvider).toBe("gemini");
+    expect(writtenSettings.trustedWorkspaces).toEqual(["/tmp"]);
+
+    // OAuth disk cache remains untouched
+    const diskCache = new AgyAccountCache(path.join(dataDir, "antigravity")).readSync();
+    expect(diskCache?.account).toBe("oauth-user@gmail.com");
+    expect(diskCache?.models.map((m) => m.id)).toEqual(["oauth-only-model"]);
+
+    // Quota is a no-op in API Key mode
+    const q = await rt.quota({ refresh: true });
+    expect(q.groups).toEqual([]);
+    expect(quotaCalled).toBe(0);
+
+    // Fingerprint changes when API key changes (forces active transport reconnect)
+    const sync1 = await rt.syncCredentials();
+    expect(sync1.changed).toBe(false);
+    expect(sync1.fingerprint?.startsWith("apikey:")).toBe(true);
+    host.ctx.secrets.apiKey = "test-api-key-rotated-456";
+    const sync2 = await rt.syncCredentials();
+    expect(sync2.changed).toBe(true);
+    expect(sync2.switched).toBe(true);
+    expect(sync2.fingerprint).not.toBe(sync1.fingerprint);
+
+    // Switching back to OAuth cleans modelProvider: "gemini" and restores OAuth cache
+    host.ctx.config.authMode = "oauth";
+    rt.handleAuthConfigChanged();
+    // Wait briefly for best-effort settings sync
+    await new Promise((r) => setTimeout(r, 50));
+    const revertedSettings = JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+    expect(revertedSettings.modelProvider).toBeUndefined();
+    expect(revertedSettings.trustedWorkspaces).toEqual(["/tmp"]);
+    expect(rt.signedInAccount).toBe("oauth-user@gmail.com");
+    expect(rt.cachedModels?.map((m) => m.id)).toEqual(["oauth-only-model"]);
+  });
+
+  test("surfaces clear error without OAuth sign-in hijack when API key is missing or rejected", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const fakeAgy = path.join(dir, "fake-agy");
+    writeExecutable(fakeAgy, "#!/bin/sh\necho 1.6.1\n");
+
+    const host = createMockHost({ dataDir, homeDir });
+    host.ctx.config.authMode = "apiKey";
+    host.ctx.config.apiBaseUrl = "https://gateway.example.com";
+    host.ctx.secrets.apiKey = "";
+
+    const rt = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+    });
+
+    await expect(rt.models({ refresh: true })).rejects.toThrow("Configure your Gemini API Key");
+    try {
+      await rt.start(dir);
+      throw new Error("expected start to fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgyUnavailable);
+      expect((err as AgyUnavailable).signIn).toBe(false);
+    }
+
+    host.ctx.secrets.apiKey = "test-bad-key";
+    const rtBad = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      fetchGatewayModels: async () => {
+        throw new AgyUnavailable("API Key is invalid or unauthorized by the gateway.");
+      },
+    });
+    await expect(rtBad.models({ refresh: true })).rejects.toThrow("invalid or unauthorized");
+    expect(rtBad.statusState.error).toContain("invalid or unauthorized");
   });
 });
